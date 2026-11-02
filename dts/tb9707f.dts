@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Lenovo Legion Y700 (TB-9707F), Qualcomm SM8250-AB (Snapdragon 870 / kona).
+//
+// This file describes what only this tablet can answer: its DRAM banks, the regions the
+// stock bootloader reserves, and which of the SoC's peripherals the board wires up.
+// CPU topology, GICv3 and timer resources, the UFS controller and QUPv3 ranges come from
+// UniXNU-sm8250-common's dts/sm8250.dtsi, which this file includes.
+//
+// Memory and the splash reservation below are read from the tablet's own stock device
+// tree, Resources/DTBs/9707f.dts of Project-Silicium/Mu-Silicium (the vendored copy of the
+// TB-9707F ABL device tree) and cross-checked against the same tree's 9707fPkg
+// MemoryMapLib.c. They are not inferred from another SM8250 board.
+
+/dts-v1/;
+/include/ "sm8250.dtsi"
+
+/ {
+    model = "Lenovo Legion Y700 (TB-9707F)";
+    compatible = "lenovo,tb9707f", "qcom,sm8250";
+
+    // The handoff range, not the whole of the tablet's RAM.
+    //
+    // Read from this unit's live device tree on 2026-11-02, /proc/device-tree/memory/reg. The
+    // unit is the 12 GiB SKU -- MemTotal is 11936476 kB -- and it reports three banks, which
+    // is not what the 8 GiB device tree vendored in Mu-Silicium describes:
+    //   bank 1  0x80000000 .. 0x839900000  (0x39900000 = 964.5 MiB)
+    //   bank 2  0xc0000000 .. 0x200000000  (0x140000000 = 5 GiB)
+    //   bank 3  0x200000000 .. 0x380000000 (0x180000000 = 6 GiB)
+    //
+    // Banks 2 and 3 are contiguous, so together they are one 11 GiB range, 0xc0000000 ..
+    // 0x380000000. The payload step refuses more than one range ("ADT handoff requires one
+    // contiguous DRAM range"), and bank 1 cannot be the one it gets: the firmware owns almost
+    // all of it. The 9707fPkg memory map reserves HYP at 0x80000000 (0x600000, confirmed at
+    // that address on this unit), TZApps at 0x80b00000, PIL at 0x86000000, the DXE heap at
+    // 0x98900000, the display and splash regions at 0x9c000000, the FV at 0x9f800000, the
+    // UEFI FD at 0x9fc00000 and the UEFI stacks at 0x9ff90000.
+    //
+    // So XNU is handed the 11 GiB above the firmware's bank, and the 964.5 MiB below it stays
+    // with the firmware. payload.dram_size states the same 11 GiB.
+    memory@c0000000 {
+        device_type = "memory";
+        reg = <0 0xc0000000 0x2 0xc0000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // The region the stock ABL reserves for the boot splash, exactly as the vendored
+        // TB-9707F device tree states it (label "cont_splash_region", 0x9c000000+0x2300000).
+        // The firmware reserves the enclosing Display Reserved range 0x9c000000+0x2400000 in
+        // 9707fPkg/Library/MemoryMapLib, which is what ShengBootMemoryDxe subtracts.
+        splash_region: splash_region@9c000000 {
+            reg = <0 0x9c000000 0 0x2300000>;
+            label = "cont_splash_region";
+        };
+    };
+};
+
+// Every CPU the board runs. Both SM8250 variants ship eight cores; the split is four
+// Silver (A55) and four Gold (A77), which sm8250.dtsi already describes.
+&cpu0 { status = "okay"; };
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+
+/* Cluster topology. Only valid together with the SoC series' native-smp-type-clusters.patch,
+ * which lets the topology parser take the E/P split from this property; without the patch a
+ * P core maps to cluster index 1 while MAX_CPU_CLUSTERS is 1. The two are enabled as one
+ * change through soc:patches/xnu/series. */
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu1 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };
+
+// Storage. The board's UFS host controller and PHY come up in the firmware (Mu-Silicium
+// platform code) and are described here for the kernel side once a storage component with
+// this board's stream configuration exists.
+&ufs { status = "okay"; };
+&ufsphy { status = "okay"; };
+
+// GPU stays disabled until a component with A650 scope is selected and this board's GPU
+// power policy, ZAP firmware and reserved memory are inputs. Adreno650 exists only as a
+// board fork (alioth's), not as a catalog component.
+// &gpu  { status = "okay"; };
+// &gmu  { status = "okay"; };
+// &gpu_smmu { status = "okay"; };
+
+// QUPv3 wrapper 0 stays disabled until the touch controller's serial engine, clocks and
+// pins are identified from this board's stock DTS.
+// &qupv3_id_0 { status = "okay"; };

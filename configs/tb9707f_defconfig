@@ -1,0 +1,24 @@
+# Lenovo Legion Y700 (TB-9707F), SM8250-AB, iPadOS 17.7.11 (21H461).
+#
+# Stage 1 bring-up: an ARM64 device-tree platform, the GIC and the architectural timer,
+# with no native storage, display or GPU driver yet. Each later stage adds the switches its
+# driver needs together with the component that supplies it; see porting.toml.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_SOURCE_MOCKFS=n
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+# SM8250 (kona) implements ARMv8.1 PAN, so copyin/copyout must manage it at exception entry.
+# alioth sets this; the j716f port reached the kernel without it and then had no need of it
+# while running no userland-facing copy path. Turn it on with the first storage stage.
+CONFIG_XNU_NATIVE_PAN=n
+CONFIG_XNU_NATIVE_AES=n
+CONFIG_XNU_NATIVE_UFS=n
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_BOOT_PROGRESS=n

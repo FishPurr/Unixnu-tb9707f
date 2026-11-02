@@ -1,0 +1,545 @@
+# Porting record for the Lenovo Legion Y700 (TB-9707F), SM8250-AB.
+#
+# This file is the authoritative statement of what is verified for this board. Both the
+# documentation site and the repository checker read it. Read unixnu.com/porting/records
+# for the completion levels; "planned" means no hardware observation exists.
+#
+# Every area's inputs list names the file or command the value must come from. Nothing in
+# this record is a measurement of this tablet yet.
+
+schema_version = 1
+
+[device]
+name = "tb9707f"
+soc = "SM8250"
+os_profile = "ipados-17.7.11-21H461"
+summary = "Scaffold: board configuration, DTS skeleton and stage-1 defconfig prepared from SM8250 shared support; no hardware input measured yet."
+
+[[area]]
+id = "configuration"
+status = "planned"
+components = ["XnuPrelink"]
+paths = [
+  "board.toml",
+  "feeds.toml",
+  "porting.toml",
+  "configs/**",
+  ".gitignore",
+  ".github/**",
+]
+inputs = [
+  "Device identity: bootloader version (fastboot getvar version-bootloader), ro.product.device, ro.board.platform and the SoC revision reported by /proc/cpuinfo.",
+  "The stock boot image (boot.img) and the device tree it carries, as the reference for the board's memory node and reserved regions.",
+  "The tablet's GPT: the first and last LBA of the userdata entry and the logical block size.",
+]
+configuration = [
+  "board.name tb9707f, board.soc SM8250, board.soc_source sm8250, board.os_profile ipados-17.7.11-21H461.",
+  "feeds.toml pins UniXNU-sm8250-common at 166235ec2480ff0992627b7aafa15c65ce6b4efa.",
+  "kernel.config_fragments and kernel.patch_series follow the arm64, soc, os, device order the specification fixes.",
+]
+procedure = [
+  "Read unixnu.com/porting/steps and unixnu.com/porting/device-repository before editing board.toml.",
+  "Run ./unixnu defconfig tb9707f_defconfig -D ../UniXNU-tb9707f, then ./unixnu status --json and ./unixnu tree.",
+]
+findings = [
+  "SM8250 shared support exists and is selected: UniXNU-sm8250-common carries the CPU topology, GICv3 ranges, the 19.2 MHz architectural timer, UFS and GPU register blocks, the kernel fragment and the two SMP patches.",
+  "Two Lenovo SM8250 tablets are already published (j716f, the Xiaoxin Pad Pro 2021) and one fully booting SM8250 handset (alioth), so the board layout, defconfig shape and kernel switches have reviewed precedents to follow rather than invent.",
+  "Measured on the unit 2026-11-02 through a root adb shell: /proc/device-tree/compatible is \"qcom,kona-mtp qcom,kona qcom,mtp\", qcom,msm-id is 0x164 0x20001 and qcom,board-id is 0x2010008, which is the board id the vendored 9707f.dts carries; /sys/devices/soc0 reports KONA / soc_id 356; cpu7's cpuinfo_max_freq is 3187200 kHz, the Snapdragon 870 (SM8250-AC), so the platform's SOC_TYPE = 2 is the right one for this unit.",
+  "The unit answers ro.product.device=sheng, ro.product.model=24018RPACC and serialno=HA1NYKKB because it runs a modified ROM that presents a Xiaomi identity. Those properties are spoofed and are not used anywhere in this repository; every hardware value here comes from the device tree, the GPT or the SoC registers, which a ROM cannot rewrite.",
+  "The board's own stock device tree and firmware platform are both available in Project-Silicium/Mu-Silicium, which decides the memory banks, the splash reservation, the firmware volume address and the boot image header version without any measurement on the tablet.",
+  "board.toml keeps example = true until the userdata geometry and payload size are real: build and bootimg refuse a repository marked as an example, which is the intended guard.",
+]
+completion = [
+  "All source pins resolve; every selected component has an area; status shows the intended overrides and patch order; the record check passes.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Take the three configuration inputs from the tablet and replace the REQUIRED_ values and zero ranges in board.toml and dts/tb9707f.dts.",
+]
+evidence = []
+
+[[area]]
+id = "firmware"
+status = "planned"
+components = ["DarwinBoot"]
+paths = [
+  "proprietary-files.txt",
+  "scripts/check-tb9707f.py",
+  "board.toml",
+]
+inputs = [
+  "The tablet's firmware partition layout: which partition holds the UEFI/ABL images and their sizes, from the GPT and from a root shell's ls -l /dev/block/by-name.",
+  "The stock boot.img header version and its base, kernel_offset, ramdisk_offset, tags_offset and page size, which Mu-Silicium's Resources/Configs/tb9707f.toml must reproduce.",
+  "The display's panel descriptor and the region the ABL reserves for the boot splash, so the firmware can hand over a framebuffer and ShengBootMemoryDxe subtracts the live region.",
+]
+configuration = [
+  "[firmware] config 9707f, dsc Platforms/Lenovo/9707fPkg/9707f.dsc, fd Build/9707fPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd — all paths that upstream Mu-Silicium already contains.",
+  "Resources/Configs/9707f.toml fixes the firmware volume at base 0x9fc00000, size 0x300000, boot image header_version 4, gzip kernel compression and append_dtb true.",
+  "[firmware.defines] ENABLE_SECUREBOOT=1, MEMORY_PROTECTION=TRUE, SHIP_MODE=FALSE.",
+]
+procedure = [
+  "Follow unixnu.com/porting/uefi-firmware: the DSC and FDF must carry UniXNU.inf, UniXNUDxe.inf, DarwinBoot.inf, UniXNURamDiskDxe.inf, DiskIoDxe.inf and Fat.inf.",
+  "Build with ./unixnu build firmware --uefi ../uefi-tb9707f once the platform package exists.",
+]
+findings = [
+  "The firmware platform is not missing: Project-Silicium/Mu-Silicium ships Platforms/Lenovo/9707fPkg, Resources/Configs/9707f.toml and Resources/DTBs/9707f.dtb for this exact model, so uefi-tb9707f is that checkout plus the UniXNU modules in its DSC and FDF rather than a new platform port.",
+  "9707f.dsc sets SOC_TYPE = 2, which the package documents as SM8250-AC (Snapdragon 870). A unit reporting a different ro.board.platform needs a different SOC_TYPE, because it selects the vendor register tables.",
+  "9707f.fdf leaves DtPlatformDxe commented out and embeds no FDT, so the device tree must reach the kernel through bootimg --dtb exactly as the UniXNU payload flow expects.",
+  "9707f.dsc sets the framebuffer PCDs to 1600x2560, i.e. the panel's 2560x1600 in the portrait orientation the ABL splash uses; the menu and DarwinBoot will draw rotated until the display stage fixes the orientation policy.",
+  "The integration is more than six INF lines in two files. The DSC also needs HobLib, FdtLib and UniXNULib in [LibraryClasses]: UniXNURamDiskDxe reads the SEC entry-argument HOB and parses FDT properties, and UniXNU.inf consumes UniXNULib, so EDK II stops at 'Instance of library class [UniXNULib] is not found' without it.",
+  "DiskIoDxe and FatDxe must NOT be added to this board's FDF or DSC: 9707fPkg's own Include/APRIORI.inc and Include/DXE.inc already embed them, and a second copy fails the firmware volume with 'GenFv: the 36th file and 97th file have the same file GUID'. Only the four UniXNU and DarwinBoot modules are board additions.",
+  "The Mu-Silicium Binaries submodule is required as well: 9707fPkg's DXE.inc names Binaries/9707f/QcomPkg/Drivers/*.inf, so without it the build stops at 'File/directory not found in workspace'.",
+  "The firmware volume builds to exactly 0x300000 bytes, the whole of FD_SIZE, so there is no measured headroom left for another component. Adding anything else needs FD_SIZE and the boot image's [uefi_fd] size raised together, and the ABL's own reservation re-checked.",
+  "BootShim.S writes FD_SIZE alone into the ARM64 header's image_size, which understates the kernel field (shim plus firmware volume) by the length of the shim, and unixnu bootimg rejects that header. The fork writes _Payload - _Head + FD_SIZE instead, which is the size the bootloader actually loads.",
+]
+completion = [
+  "Firmware builds, enters UniXNU, publishes the framebuffer, preserves the documented reservations, and the menu lists the payload entry.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Build the firmware volume end to end with ./unixnu build firmware --uefi ../uefi-tb9707f and confirm the output is exactly 0x300000 bytes with the six modules embedded.",
+  "Rebuild the firmware volume and check its size before adding anything: it already fills FD_SIZE exactly.",
+]
+evidence = [
+  { kind = "source", reference = "https://github.com/Project-Silicium/Mu-Silicium/blob/main/Platforms/Lenovo/9707fPkg/9707f.dsc", result = "PLATFORM_NAME 9707f, OUTPUT_DIRECTORY Build/9707fPkg, SOC_TYPE 2, PcdSystemMemoryBase 0x80000000, SMBIOS model Legion Tab Y700." },
+  { kind = "source", reference = "https://github.com/Project-Silicium/Mu-Silicium/blob/main/Resources/Configs/9707f.toml", result = "uefi_fd base 0x9fc00000 size 0x300000, boot_image header_version 4, gzip, append_dtb true." },
+  { kind = "source", reference = "https://github.com/Project-Silicium/Mu-Silicium/blob/main/Platforms/Lenovo/9707fPkg/9707f.fdf", result = "FvMain carries ACPI, RAM manager and SMBIOS through QcomPkg/Extra.fdf.inc, embeds DiskIoDxe and FatDxe through the package's own APRIORI.inc and DXE.inc, and has no UniXNU or DarwinBoot module; DtPlatformDxe is commented out." },
+  { kind = "host", reference = "docs/build-environment.md", result = "The firmware volume builds to Build/9707fPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd, exactly 3145728 bytes, with UniXNU, UniXNUDxe, UniXNURamDiskDxe, DarwinBoot, DiskIoDxe and FatDxe embedded.", command = "./unixnu build firmware -D <device> --uefi ../uefi-tb9707f", revision = "4bd8ae83bf37de41777f19e0777db70f59383a6d" },
+]
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = ["ArmCpu", "ArmDTPlatform"]
+paths = [
+  "dts/**",
+  "configs/tb9707f_defconfig",
+]
+inputs = [
+  "Measured on the unit: eight online CPUs, cpu7 (prime) cpuinfo_max_freq 3187200 kHz and cpu0 (silver) 1804800 kHz, which identifies the part as SM8250-AC rather than SM8250-AB or SM8250.",
+  "Confirmation that the bootloader leaves the secondary cores parked in PSCI CPU_ON, which SM8250 ABL does on every published port.",
+]
+configuration = [
+  "timebase-frequency = 19200000, GICv3 distributor 0x17a00000 and redistributor 0x17a60000 with a 0x20000 stride come from the shared SM8250 DTSI.",
+  "unixnu,cluster-type marks cpu0-3 as E and cpu4-7 as P, which is only valid with the SoC's native-smp-type-clusters.patch.",
+]
+procedure = [
+  "Compile dts/tb9707f.dts with dtc and inspect the ADT the payload step generates from it.",
+]
+findings = [
+  "The shared DTSI already describes all eight kona cores with the correct MPIDR numbering, so the board only enables them and adds the cluster-type property.",
+  "The SoC patch series raises MAX_CPUS to 8; without it the secondary-core numbering does not fit the kernel's table.",
+]
+completion = [
+  "Every enabled CPU reaches its entry checkpoint and timer/IPI handling works on each enabled CPU.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Confirm the enabled-core set and MPIDR numbering from the stock DTB before the first kernel entry test.",
+]
+evidence = []
+
+[[area]]
+id = "memory"
+status = "planned"
+components = []
+paths = [
+  "dts/**",
+  "board.toml",
+]
+inputs = [
+  "The stock device tree's /memory node: bank base, bank count and size. This decides both dts/tb9707f.dts and payload.dram_size.",
+  "The stock device tree's /reserved-memory children, in particular the boot splash region the ABL keeps live and any hyp/secure regions SM8250 firmware reserves.",
+  "The tablet's RAM SKU (8, 12 or 16 GiB), which the board must not infer from the model name.",
+]
+configuration = [
+  "dts/tb9707f.dts describes the model's two banks in a comment and declares one /memory node for the handoff range, 0xc0000000 + 0x1c0000000.",
+  "splash_region is 0x9c000000+0x2300000, label cont_splash_region, as the vendored tree states it; the firmware's Display Reserved range is the enclosing 0x9c000000+0x2400000.",
+  "[payload] dram_size is 0x200000000 (8 GiB) and [payload.adt] owned_memory_size is 0x100000000 (4 GiB), both derived from the same two banks.",
+]
+procedure = [
+  "Compare the compiled DTB with the stock DTB and record the difference; then set dram_size and owned_memory_size from the same reading.",
+]
+findings = [
+  "The model has two DRAM banks with a 0x4500000 hole between 0xbbb00000 and 0xc0000000, so a single-bank description copied from alioth would describe memory that does not exist and omit 7 GiB that does.",
+  "Measured /proc/device-tree/memory/reg on the unit: three banks, 0x80000000+0x39900000, 0xc0000000+0x140000000 and 0x200000000+0x180000000, about 11.9 GiB in total, against MemTotal 11936476 kB. This is the 12 GiB SKU, not the 8 GiB unit the vendored device tree describes, so the vendored banks could not simply be copied.",
+  "Banks 2 and 3 are contiguous (0xc0000000 + 0x140000000 = 0x200000000), so together they are one 11 GiB range, and that is what the ADT gets: 0xc0000000 + 0x2c0000000. The payload step refuses more than one range outright (\"ADT handoff requires one contiguous DRAM range\"), and the low bank cannot be the range because 9707fPkg's memory map puts HYP, TZApps, PIL, the DXE heap, the display and splash regions, the FV, the UEFI FD and the UEFI stacks inside it.",
+  "payload.dram_size therefore states 0x2c0000000, the 11 GiB handoff range, not the tablet's 12 GiB of DRAM.",
+  "owned_memory_size sizes the XNU window while dram_size only states the board's RAM: uke's record shows the window, not dram_size, lifting a memory ceiling, and rmx1971's shows 0x7e000000 failing with out of resources where 0x20000000 worked, so the 4 GiB value stays provisional until a device run confirms it.",
+  "The firmware reserves the enclosing Display Reserved range 0x9c000000+0x2400000 in 9707fPkg/Library/MemoryMapLib, which is what subtraction actually applies; the board DTS states the splash region itself so the two can be compared.",
+]
+completion = [
+  "All handoff regions are accounted for and each enabled DMA engine accesses its allocated range with the documented cache policy.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Confirm this unit's RAM size (8, 12 or 16 GiB) and, if it differs from the vendored tree, re-read /memory from the device before the first boot.",
+  "Raise owned_memory_size only after a real out-of-memory result; the 7 GiB handoff range leaves room for a larger XNU window than the 4 GiB set now.",
+]
+evidence = [
+  { kind = "source", reference = "https://github.com/Project-Silicium/Mu-Silicium/blob/main/Resources/DTBs/9707f.dts", result = "/memory declares two banks, 0x80000000+0x3bb00000 and 0xc0000000+0x1c0000000, and /reserved-memory declares cont_splash_region at 0x9c000000+0x2300000." },
+  { kind = "source", reference = "https://github.com/Project-Silicium/Mu-Silicium/blob/main/Platforms/Lenovo/9707fPkg/Library/MemoryMapLib/MemoryMapLib.c", result = "The firmware memory map reserves Display Reserved 0x9c000000+0x2400000, FV Region 0x9f800000+0x200000 and UEFI FD 0x9fc00000+0x300000, which fixes the FD base and size the boot image must match." },
+]
+
+[[area]]
+id = "storage"
+status = "planned"
+components = []
+paths = [
+  "drivers/**",
+  "scripts/*ufs*",
+  "scripts/*storage*",
+  "board.toml",
+]
+inputs = [
+  "UFS host controller from the vendored device tree: qcom,ufshc at 0x1d84000 (0x3000) with a second register block qcom,ufs_ice at 0x1d90000 (0x8000), two lanes per direction, clock table 37.5 MHz to 300 MHz.",
+  "The ICE block at 0x1d90000 is a second range the shared SoC DTSI does not describe; the board DTS has to add it before an inline-crypto path can be considered.",
+  "Measured on the unit: the UFS device is Samsung KLUEG8UHDC-B0E1. The boot partitions are not on the same LUN as userdata -- boot_a and boot_b resolve to /dev/block/sde11 and sde34 while userdata resolves to /dev/block/sda18 -- so the 4096-byte block size read from sda must not be assumed for sde.",
+  "Measured GPT of /dev/block/sda: 4096-byte logical blocks, 32 entries, first_usable 6, last_usable 61933562, backup header at LBA 61933567. The userdata entry is first_lba 2315048 to last_lba 61933562, 59618515 blocks, 244197437440 bytes, identical to blockdev --getsize64 of sda18.",
+  "The UFS LUN layout and each LUN's block count, from a root shell: cat /sys/class/scsi_device/*/device/model and the sizes in /proc/partitions.",
+  "The userdata GPT entry's first and last LBA and the 4096-byte logical block size.",
+  "The UFS stream configuration this board's firmware leaves the controller in, which is what an SM8250 UFS driver fork has to reproduce.",
+]
+configuration = [
+  "[userdata] first_lba, last_lba and lba_bytes are 0x0, 0x0 and 4096.",
+  "CONFIG_XNU_NATIVE_UFS is n in stage 1.",
+]
+procedure = [
+  "Follow unixnu.com/porting/ufs; add a ShengUfs-kind fork pinned in feeds.toml when the stream configuration is known.",
+]
+findings = [
+  "No catalog UFS component covers SM8250 generically: the catalog's ShengUfs is scoped to SM8550 and every SM8250 port carries its own fork with the board's stream configuration.",
+  "alioth publishes a complete SM8250 UFS root path including owner-verified root, which is the reference implementation to follow once the controller reads work.",
+]
+completion = [
+  "Host: register, clock, link and SMMU facts match the board inventory.",
+  "Reads: SCSI capacity, GPT and known blocks are correct; OS/SystemOS windows stay within userdata.",
+  "Root: the configured volume mounts and launchd starts.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Read the UFS descriptors and the userdata GPT from the tablet, then decide whether alioth's fork can be reused with only a stream-configuration change.",
+]
+evidence = []
+
+[[area]]
+id = "display"
+status = "planned"
+components = []
+paths = [
+  "package/**",
+  "scripts/*display*",
+  "scripts/*gop*",
+]
+inputs = [
+  "Panel identified from the vendored device tree: Novatek NT36523 LCD, DSI video mode, dual DSI (dsi-ctrl-num 0 1), C-PHY, 24 bpp, split-mode dualctl-split, display-topology <2 0 2>.",
+  "Per-controller timing: 800x2560, hfp 22 / hbp 20 / hpw 20, vbp 168 / vfp 26 / vpw 4, 120 Hz, clock rate 998900344 Hz. Two controllers give the panel's 1600x2560.",
+  "Physical panel 118 x 190 mm. Brightness is bl_ctrl_external, levels 1..255, so the backlight is a PMIC/external controller rather than a PWM channel.",
+  "Panel GPIOs: TE on TLMM 66, reset on TLMM 75. Supplies: vddio, vdd, avdd, lab, ibb, resolved through the panel's supply-entries list.",
+  "The boot splash region the ABL leaves live, 0x9c000000+0x2300000, because the firmware framebuffer handoff starts there.",
+]
+configuration = [
+  "No display component is selected in stage 1; CONFIG_XNU_NATIVE_MOBILE_DISPLAY and CONFIG_XNU_NATIVE_LEGACY_DISPLAY are n.",
+  "The firmware PCDs declare the framebuffer as 1600x2560, the panel in the ABL's portrait orientation, so the first menu is rotated against the desktop.",
+]
+procedure = [
+  "Bring up the firmware GOP framebuffer first (unixnu.com/porting/display), then the kernel-side path.",
+]
+findings = [
+  "GopFramebuffer is a catalog component with a reviewed board input of a framebuffer handoff and display power hooks; SM8250 hands the framebuffer over through Mu-Silicium, so the same integration applies.",
+  "The panel is a 2560x1600 LCD at 120 Hz, which is not an iPad donor resolution; the scale and timing policy has to be selected rather than inherited.",
+  "The firmware's framebuffer PCDs are 1600x2560, i.e. the panel in the ABL's portrait orientation, so the first menu will be rotated relative to the desktop and the orientation policy belongs to this stage.",
+]
+completion = [
+  "A known frame appears with correct geometry and colors, then userland presentation and backlight controls work.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Add GopFramebuffer with the framebuffer handoff and the display power hooks, then decide whether the kernel-side DSI path drives NT36523 at 120 Hz or starts at 60 Hz.",
+]
+evidence = []
+
+[[area]]
+id = "input"
+status = "planned"
+components = []
+paths = [
+  "drivers/**",
+  "package/**",
+  "scripts/*touch*",
+  "scripts/*hid*",
+]
+inputs = [
+  "The touch controller's part number, its transport (I2C or SPI), interrupt GPIO and reset GPIO, from the stock DTB's touch node.",
+  "Whether the controller needs a firmware upload, which decides whether proprietary-files.txt gains a blob.",
+  "The panel's digitizer geometry for coordinate scaling.",
+]
+configuration = [
+  "No input component is selected in stage 1.",
+]
+procedure = [
+  "Follow unixnu.com/porting/input; QcomGeniSpi plus ShengHidInput is the SPI path alioth uses, and an I2C controller is needed if this board's touch is on I2C.",
+]
+findings = [
+  "Touch is a Novatek NVT-ts on qcom,spi-geni at 0x880000 (QUPv3 wrapper 0, SE 0), reg 0, SPI clock 15 MHz, interrupt on TLMM GPIO 39, with pen and WGP-stylus support declared.",
+  "Because the transport is GENI SPI and the controller is Novatek, the catalog already separates the two halves this needs: QcomGeniSpi for the controller and ShengNovatekTouch plus ShengHidInput for the device, so the board supplies wiring rather than a new driver.",
+  "The touch SPI serial engine at 0x880000 belongs to QUPv3 wrapper 2 (qcom,qupv3_2_geni_se@8c0000), and the shared SM8250 DTSI currently describes only wrapper 0 (qupv3_id_0 at 0x9c0000). Either the SoC repository gains qupv3_id_2 or the board DTS declares the wrapper and its SE, and the choice belongs to the input stage because it decides whether the change is shared.",
+  "A tablet's touch is the difference between a booting system and a usable one, and both published SM8250 tablet ports treat it as its own stage.",
+  "The catalog separates the controller (QcomGeniSpi for GENI SPI) from the IOHIDDevice consumer (ShengHidInput), so only the controller half needs a board implementation when the transport matches.",
+]
+completion = [
+  "Touches map to the display, simultaneous contacts keep stable IDs, release events arrive, and buttons produce expected HID reports.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Add the novatek node and its spi@880000 parent to dts/tb9707f.dts, then select QcomGeniSpi, ShengNovatekTouch and ShengHidInput with the board wiring they require.",
+]
+evidence = []
+
+[[area]]
+id = "gpu"
+status = "planned"
+components = []
+paths = [
+  "package/**",
+  "scripts/*adreno*",
+  "scripts/*gpu*",
+]
+inputs = [
+  "The Adreno 650 firmware images (a650_gmu.bin, a650_sqe.fw and the ZAP shader) from the stock firmware partition.",
+  "The GPU power policy: CX and MX rail votes, the AOP command-DB entries and the GPU clock plan, as the SM8250 A650 GMU kit expects them.",
+  "The reserved memory the firmware carves out for the GPU.",
+]
+configuration = [
+  "CONFIG_XNU_NATIVE_ADRENO is n; the gpu, gmu and gpu_smmu nodes stay disabled in the board DTS.",
+]
+procedure = [
+  "Use UniXNU-sm8250-common's kits/Sm8250Platform A650Gmu cold start with the AdrenoFirmware kit; the A740 sequence is not interchangeable.",
+]
+findings = [
+  "SM8250 has a shared A650 GMU kit in the SoC repository, so the GPU stage is blocked on board inputs (firmware images and power policy) rather than on unwritten controller code.",
+  "There is no Adreno650 catalog component; alioth publishes one as a board fork named by the Adreno740 feed, which is the pattern to follow if a fork is needed here.",
+]
+completion = [
+  "GPU submissions complete, mapping/fence handling is correct, a known image renders, and the selected Metal client presents it.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Extract the A650 firmware images and the power policy from the tablet, then evaluate reusing alioth's driver fork.",
+]
+evidence = []
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = [
+  "drivers/**",
+  "package/**",
+  "scripts/*wifi*",
+]
+inputs = [
+  "Wireless identified from the vendored device tree: qca6390, over the PCIe controller the same tree declares, with Bluetooth on the shared SLIM/QUP path.",
+  "The board data file (bdwlan/bdf) matching this SKU's antenna configuration, which lives in the vendor firmware partition rather than in the device tree.",
+  "The MAC address provisioning path, which on Lenovo tablets is usually a vendor provision blob rather than a device-tree property.",
+]
+configuration = [
+  "No network component is selected; the bring-up command line starts with sheng-lite=1 so no daemon waits on a missing network.",
+]
+procedure = [
+  "Follow unixnu.com/porting/network when the module is identified.",
+]
+findings = [
+  "The catalog's only Wi-Fi component is Ath12kWifi (ath12k). QCA6390 is an ath11k part, so the catalog does not cover it: this stage needs a new component or a fork, and alioth's record reaches the same conclusion for the same chip.",
+  "alioth also measured that its PCIe bring-up takes the machine down at the first DBI access, so the PCIe controller path itself is unproven for this SoC family and is a prerequisite before any QCA6390 work on this board.",
+]
+completion = [
+  "Scanning, association, address configuration and sustained receive/transmit traffic pass with the selected firmware.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Treat this as blocked behind PCIe: no QCA6390 driver exists in the catalog and the SM8250 PCIe path is unverified, so the bring-up command line keeps sheng-lite=1 and no daemon waits on a network.",
+]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = [
+  "package/**",
+  "scripts/*audio*",
+  "scripts/*adsp*",
+]
+inputs = [
+  "The audio codec and speaker amplifier parts, their I2C addresses, and the ADSP firmware images from the stock firmware partition.",
+]
+configuration = [
+  "No audio component is selected.",
+]
+procedure = [
+  "Follow unixnu.com/porting/audio once power and storage are stable.",
+]
+findings = [
+  "Audio depends on the DSP firmware and the GPR/Glink services, so it is last in the dependency order the driver adaptation checklist gives.",
+]
+completion = [
+  "Each declared route carries the selected audio format through playback or capture and handles start/stop correctly.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Defer until display, input and storage are working.",
+]
+evidence = []
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = [
+  "package/**",
+  "scripts/*power*",
+  "scripts/*battery*",
+]
+inputs = [
+  "The PMIC model and its RPMh/RPM resources, from the stock DTB and the regulator summary in a root shell.",
+  "The battery's fuel-gauge part and the charger's interrupt wiring.",
+  "The reset and power-off mechanism available to the bootloader, for unattended bring-up rounds.",
+]
+configuration = [
+  "No power component is selected; the command line passes sheng-disable-watchdogd=1 to keep watchdogd from asserting on a half-populated system.",
+]
+procedure = [
+  "Follow unixnu.com/porting/power; SM8250 shares the A650 power-and-clock layer with the SoC kit, and the PMIC policy stays board-owned.",
+]
+findings = [
+  "A tablet with no battery driver reports no charge state, and iPadOS user space tolerates that for bring-up but not for daily use.",
+]
+completion = [
+  "Declared power controls and battery readings match observations; each claimed sleep/resume transition restores its dependent peripherals.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Read the PMIC and fuel-gauge parts from the stock DTB.",
+]
+evidence = []
+
+[[area]]
+id = "packaging"
+status = "planned"
+components = ["SoftwareAES", "XnuPrelink", "DarwinBoot"]
+paths = [
+  "scripts/package.sh",
+  "board.toml",
+  "patches/**",
+  ".github/workflows/package.yml",
+  "docs/build-environment.md",
+]
+inputs = [
+  "The boot partition's size, which caps [payload] size_mib.",
+  "The donor IPSW and its extracted kernelcache, device tree and trust cache.",
+  "A fastboot-capable host and a bootloader that accepts fastboot boot.",
+]
+configuration = [
+  "[payload] volume TB9707FESP, loader firmware; size_mib is still 0 because the boot partition size is a device input.",
+  "[ipsw] pins iPadOS 17.7.11 / 21H461 / j120ap with the donor chip and board ids.",
+  "The restore image is pinned by size and hash in docs/build-environment.md: 6835124840 bytes, sha256 c84ad24b6981a859eec499b1802be9ac593acfd3dc0a185a76d06e4d767a1451, which is the digest the Apple CDN publishes in its own x-amz-meta-digest-sha256 header. The downloaded file matches it.",
+  "The boot image uses header_version 4 with gzip compression and an appended device tree, from Resources/Configs/9707f.toml; BootShim is compiled with FD_BASE 0x9fc00000 and FD_SIZE 0x300000.",
+]
+procedure = [
+  "Build in order: kernel, package, firmware, payload, boot image, and check each output before the next.",
+  "scripts/package.sh --check --os 17 runs dependencies, preflight and patches and stops before building.",
+]
+findings = [
+  "The kernel step on Linux needs the toolchain scripts/linux/setup-toolchain.py builds from source. docs/build-environment.md records the six pinned sources, the mirror procedure this build host needs, and the three measurements that decided how it is driven: a file-by-file copy of llvm-project measures 35 MB/min here while a same-filesystem rename is instant; git's own low-speed abort, not a dead link, killed every clone until the threshold was disabled; and the VM's uplink resolver fails to resolve api.github.com while 1.1.1.1 answers it, which stalls the kernel step after the patch series until the resolver is pinned.",
+  "The kernel step's ordered series is a plain concatenation of the listed series files with nothing sorted, so a board patch can only be placed before the OS series by listing an extra device series ahead of it.",
+  "The shared OS profile series opens with zzz-boot-progress.patch, whose context is a block that patches/xnu/sheng-platform-power.patch creates, and no shared series applies that patch. Without a board series placing it first, the kernel build stops at bsd/kern/bsd_init.c before compiling anything. It is inert here: the block it adds is compiled out unless XNU_SHENG_PMGR is 1.",
+  "unixnu bootimg's verify() parses the Android header with the version 0 to 2 layout, so a correct header-version-4 image fails its own comparison. The check now reads the version first and handles both layouts; 9707f.toml sets header_version 4 and the Lenovo ABL needs it.",
+  "The example packaging script and CI workflow are copied verbatim, so this repository's packaging matches every other device without a board-specific edit.",
+  "The image embeds a 3 MiB firmware volume at 0x9fc00000 and appends the compiled board DTB, because 9707f.toml sets append_dtb and the firmware embeds no FDT of its own.",
+  "boot_a and boot_b are each 100663296 bytes (96 MiB) on this unit, so [payload] size_mib is 90: the boot image adds the shim, the compressed 3 MiB firmware volume and the appended device tree around the payload and must stay inside the partition.",
+  "The boot partition size caps size_mib and the builder refuses content above 95% of the value; it is the input that made the first 180 MiB payload impossible to flash.",
+  "Every stage below the payload has now run end to end on this host with the values in this repository, in the documented order: kernel and prelink, package, firmware, payload, boot image. The payload is 180 MiB and the boot image 191135744 bytes with header version 4.",
+  "The accepted trust cache bundle is scripts/bundle-ipsw-trust.py over the IPSW's unchanged StaticTrustCache and Cryptex1,SystemTrustCache members: 61356 bytes, 2478 + 76 entries, sha256 7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7, which is the first of the two the OS profile allows. scripts/build-original-system-trust.py cannot build it on this host: it wants .cache/firmware/target-volumes/static-trustcache.bin, which only the userdata step produces.",
+]
+completion = [
+  "Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Confirm the produced boot image is below 100663296 bytes before flashing, and keep flash tests on boot_b as j716f does.",
+  "fastboot boot is not available on this bootloader, so the bring-up loop is: flash boot_b, verify the readback hash, then select slot b. Recovery from a slot that does not boot is selecting slot a again from fastboot, which is untouched.",
+  "The image now installed on boot_b is 96763904 bytes, sha256 0454ddcd414bb7e58d8603a3f0f3276f92035d2ee5efb62bd08c63c43234fa1a, read back from the partition byte for byte with the remainder zero-filled.",
+]
+evidence = [
+  { kind = "host", reference = "docs/build-environment.md", result = "kernel.macho builds and prelinks to 51318784 bytes, sha256 9e3ca1920760feb49903ff6d2ab94befa9b030dfc771a82de7c66da1cfab17e4, from 916 objects.", command = "./unixnu build kernel -D <device>", revision = "d8b80295118ef25ac3a784134bcf95cd8e88109f" },
+  { kind = "host", reference = "docs/build-environment.md", result = "payload.img is 180 MiB and packs the kernel, the ADT from dts/tb9707f.dts and the 61356-byte trust cache bundle.", command = "./unixnu build payload -D <device> --unique-chip-id <hex> --trust-cache <bundle>", revision = "d8b80295118ef25ac3a784134bcf95cd8e88109f" },
+  { kind = "host", reference = "docs/build-record.md", result = "tb9707f-boot.img is 96763904 bytes, sha256 0454ddcd414bb7e58d8603a3f0f3276f92035d2ee5efb62bd08c63c43234fa1a, header version 4, and unpacks to a 112-byte shim with image_size 0x300070 plus the 3145728-byte firmware volume, an 827032-byte appended device tree and the 94371840-byte FAT payload. It fits the 100663296-byte boot partition.", command = "./unixnu bootimg -D <device> --uefi ../uefi-tb9707f --dtb Resources/DTBs/9707f.dtb", revision = "4bd8ae83bf37de41777f19e0777db70f59383a6d" },
+  { kind = "device", reference = "docs/device-inputs.md", result = "fastboot reports unlocked: yes, product: kona, current-slot a, partition-size:boot_a/boot_b 0x6000000 (100663296) and partition-size:userdata 0x38DB4D3000 (244197437440), so the GPT-derived 59618515 blocks of 4096 bytes and the 96 MiB boot partition are confirmed by the bootloader itself.", command = "fastboot getvar unlocked; fastboot getvar all", revision = "b3c6042975c772a05e1af5477f9a119ee828cd7f26c170e0610c2d22ebf8e521" },
+  { kind = "device", reference = "docs/build-record.md", result = "fastboot boot answers FAILED (remote: 'unknown command'), while fastboot flash boot_b writes 94496 KB and readback of the partition matches the image byte for byte.", command = "fastboot boot tb9707f-boot.img; fastboot flash boot_b tb9707f-boot.img", revision = "0454ddcd414bb7e58d8603a3f0f3276f92035d2ee5efb62bd08c63c43234fa1a" },
+]
+
+[[area]]
+id = "diagnostics"
+status = "planned"
+components = []
+paths = [
+  "scripts/check-tb9707f.py",
+  "unixnu.lock",
+  ".github/workflows/porting-record.yml",
+]
+inputs = [
+  "Console already known from the stock kernel command line: console=ttyMSM0,115200n8 with earlycon on msm_geni_serial at 0xa90000, so a GENI UART exists and the firmware's serial log has somewhere to go.",
+  "USB is the DWC3 controller at 0xa600000 (androidboot.usbcontroller), which is what QcomXnuUsbDebug would drive for a live log if the UART is not physically exposed.",
+  "The fastboot variables the bootloader exposes, plus these from the stock command line: slot_suffix=_b, dtbo_idx=2, dtb_idx=0.",
+  "The platform seed for --unique-chip-id is taken from /sys/devices/soc0/serial_number on the unit, 307549273 = 0x1254d459: it is a hardware value a modified ROM does not change, and it is stable across reflashes of this port.",
+]
+configuration = [
+  "kernel_args are -v serial=3 only. boot-progress, sheng-lite and the offline-* keys are parsed by code in the board package and by drivers this stage does not select, so with an empty package/ they would be inert keys; each is added with the code that reads it.",
+  "The firmware's own framebuffer and the serial console are the two log channels stage 1 can use without the board package.",
+]
+procedure = [
+  "Follow unixnu.com/porting/bring-up checkpoint by checkpoint and unixnu.com/porting/log-capture for persistent logs.",
+]
+findings = [
+  "This unit's bootloader reports unlocked: yes and product: kona, with current-slot a. It does NOT implement fastboot boot: sending the image succeeds and then answers FAILED (remote: 'unknown command'). Bring-up therefore has to flash a slot, which makes the A/B layout part of the procedure rather than a convenience.",
+  "boot_a and boot_b are each 100663296 bytes and held identical stock content before any change (sha256 b3c6042975c772a05e1af5477f9a119ee828cd7f26c170e0610c2d22ebf8e521). Both were dumped through adb before the first write and kept outside the device.",
+  "With current-slot a, writing boot_b changes nothing about what the tablet boots, so the image can be installed and verified while the running system stays intact; selecting slot b is the separate, observable step.",
+  "The stock command line reports androidboot.verifiedbootstate=orange on the device this tree was captured from, which is the unlocked state.",
+  "The stock command line names the active panel explicitly as msm_drm.dsi_display0=qcom,mdss_dsi_nt36523_panel_vid, which is what ties the NT36523 node mined from the tree to this board rather than to the reference MTP the tree's model string still claims.",
+  "A tablet with no serial console needs the on-panel diagnostic page and a persistent log before any driver work begins; every published SM8250 port reached for the same two tools.",
+]
+completion = [
+  "Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result.",
+]
+limits = [
+  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+]
+next_action = [
+  "Confirm whether the tablet exposes ttyMSM0 on a physical connector; if not, plan on boot-progress=3 plus the DWC3 console rather than the UART.",
+]
+evidence = []

@@ -1,0 +1,22 @@
+# Firmware inputs this board consumes, and where each one comes from.
+#
+# Format: path|sha256, one per line. Prefix a path with - when the file is optional.
+#
+# Nothing is listed yet because nothing has been extracted from this tablet. The entries
+# this file is expected to gain, in the order the stages need them:
+#
+#   GPU            a650_gmu.bin, a650_sqe.fw, the ZAP shader (a615_zap.mdt / .b0x), taken
+#                  from the stock firmware partition's image/ folder. Stage 5.
+#   touch          the panel's touch controller firmware, only if the controller needs an
+#                  upload; alioth's FT5652 does not.
+#   WiFi/BT        QCA/WCN6855 or the module this SKU carries, with its board data file.
+#                  Stage 7.
+#   ADSP/CDSP      the DSP firmware images, if audio is attempted.
+#
+# Built from source or taken from the target IPSW, and therefore not listed here:
+#
+#   UEFI firmware     built from uefi-tb9707f (edk2 + Mu), no vendor blob
+#   device tree       compiled from dts/tb9707f.dts against the SoC DTSI
+#   XNU kernel/kexts  built from the pinned UniXNU sources and kernelcache
+#   OS/SystemOS       the IPSW disk images, hashed in board.toml under [ipsw.sha256]
+#   Data seed         produced by `unixnu build userdata` from the same IPSW

@@ -1,0 +1,189 @@
+schema_version = 2
+
+# Lenovo Legion Y700 (TB-9707F), Qualcomm SM8250-AB (Snapdragon 870 / kona).
+#
+# The hardware values below were read from this unit on 2026-11-02 through a root adb shell:
+# the live device tree (/proc/device-tree), its GPT, and blockdev. The unit answers
+# ro.product.device=sheng and model=24018RPACC because it runs a modified ROM that spoofs a
+# Xiaomi identity; the hardware is not that device. kona is what the firmware and the kernel
+# see: compatible "qcom,kona-mtp qcom,kona qcom,mtp", qcom,msm-id 0x164 0x20001,
+# qcom,board-id 0x2010008 -- the board id the vendored 9707f.dts also carries -- and
+# cpu7's maximum frequency is 3187200 kHz, which is the Snapdragon 870 (SM8250-AC).
+
+[board]
+name = "tb9707f"
+soc = "SM8250"
+soc_source = "sm8250"
+os_profile = "ipados-17.7.11-21H461"
+description = "Lenovo Legion Y700 (TB-9707F), SM8250-AB, 8.8in 2560x1600 LCD"
+kit = "tb9707f"
+
+[components]
+# Stage 1: the smallest set that can reach the UniXNU menu, hand off to DarwinBoot and
+# enter the kernel with a working GIC and generic timer. Storage, display, input and GPU
+# are added by the later stages in porting.toml, each only once its board inputs exist.
+# ArmDTPlatform and ArmCpu come from the SoC repository's soc.toml as well; listing them
+# here keeps the board's own selection readable and matches every published SM8250 port.
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+
+[ipsw]
+# The donor image. These values are the ones every published SM8250 port on this OS
+# profile uses (alioth, j716f), and they are properties of the IPSW, not of the board:
+# the profile profiles/os/ipados-17.7.11-21H461/profile.toml carries the same values.
+url = "https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+product = "iPad7,1"
+version = "17.7.11"
+build = "21H461"
+device_class = "j120ap"
+# Apple's ApChipID and ApBoardID of the j120ap identity. Not the Qualcomm SoC id.
+chip_id = 0x8011
+board_id = 0x0C
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+# [ipsw.sha256] is filled by `unixnu ipsw fetch` on first run and pinned afterwards, so the
+# record shows the exact members this board's images were built from.
+
+[userdata]
+# Measured 2026-11-02 from the unit's own GPT: /dev/block/sda, 4096-byte logical blocks,
+# 32 entries, first_usable 6, last_usable 61933562. The `userdata` entry is
+# first_lba 2315048 (0x235328) to last_lba 61933562 (0x3b107fa), 59618515 blocks =
+# 244197437440 bytes, which is exactly what `blockdev --getsize64` reports for /dev/block/sda18.
+# Installing this image overwrites that range.
+first_lba = 0x235328
+last_lba = 0x3b107fa
+lba_bytes = 4096
+windows = [
+  { name = "OS", component = "OS" },
+  { name = "SystemOS", component = "Cryptex1,SystemOS" },
+]
+
+[kernel]
+defconfig = "tb9707f_defconfig"
+# Layer order is fixed by the documentation: architecture, SoC, OS, then board.
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
+# Order is the concatenation of these series, nothing is sorted. series-pre-os exists because
+# the OS profile's series opens with zzz-boot-progress.patch, whose context comes from
+# patches/xnu/sheng-platform-power.patch; that patch has to be applied before the OS series,
+# and the only board-owned place to say so is an extra series listed ahead of it.
+# See patches/xnu/series-pre-os.
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "device:patches/xnu/series-pre-os", "os:patches/xnu/series", "device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+]
+
+# [kernel.prelink] is completed with [payload.adt] from the same measurement set; see
+# porting.toml area `kernel`. Its roots list must name every prelinked component this
+# image actually loads, which is a property of the OS profile plus this board's selection.
+
+[device_tree]
+source = "device:dts/tb9707f.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+# The firmware platform is upstream Mu-Silicium's own 9707fPkg: Project-Silicium/Mu-Silicium
+# ships Platforms/Lenovo/9707fPkg, Resources/Configs/9707f.toml and Resources/DTBs/9707f.dtb
+# for this exact model. uefi-tb9707f is that checkout plus the UniXNU modules in its DSC and
+# FDF (docs/porting/uefi-firmware "Required integration"), which is the only board-local
+# change; the platform code, memory map and ACPI tables stay upstream's.
+#
+# 9707f.dsc declares SOC_TYPE = 2 (SM8250-AC). That is the part the upstream package is
+# written for and the part a Snapdragon 870 is; confirm this unit reports the same
+# ro.board.platform before building, because SOC_TYPE selects vendor register tables.
+config = "9707f"
+dsc = "Platforms/Lenovo/9707fPkg/9707f.dsc"
+fd = "Build/9707fPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+preflight = ["scripts/check-tb9707f.py"]
+# The Mu-Silicium submodules this platform needs. Silicium-ACPI supplies
+# Silicium-ACPI/Platforms/Lenovo and Silicium-ACPI/Silicon/Qualcomm, both named in packages
+# below; leaving it out makes those PACKAGES_PATH entries dangle.
+submodules = [
+  # Binaries carries the prebuilt per-device DXE drivers 9707fPkg's DSC names
+  # (Binaries/9707f/QcomPkg/Drivers/...), so the firmware volume cannot be built without it.
+  "Binaries",
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+# Upstream's 9707f platform builds without a shared-tree patch. Add one here only when a
+# measured failure names it, as alioth's Gic-Spurious.patch does.
+patches = []
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Lenovo",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/Lenovo",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "1"
+DEVICE_MODEL = "1"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "tb9707f-research"
+
+[payload]
+volume = "TB9707FESP"
+# boot_a and boot_b are each 100663296 bytes (96 MiB) on this unit. The boot image is the
+# shim plus the compressed firmware volume, then the payload, then the appended device tree,
+# so 90 MiB leaves room for those around the payload and stays under the partition.
+size_mib = 90
+loader = "firmware"
+title = "Boot"
+# The range the ADT hands XNU, not the tablet's total RAM. This unit reports three banks in
+# /memory totalling ~11.9 GiB (it is the 12 GiB SKU, not the 8 GiB one the vendored device
+# tree describes): 0x80000000+0x39900000, 0xc0000000+0x140000000 and 0x200000000+0x180000000.
+# The last two are contiguous, so the handoff gets 0xc0000000 + 0x2c0000000 = 11 GiB, and the
+# 964.5 MiB below it stays with the firmware. See dts/tb9707f.dts.
+dram_size = "0x2c0000000"
+skip_setup_tool = "scripts/seed-data-skip-setup.py"
+timeout = 3
+# Stage-1 command line: verbose, to the GENI serial console at 0xa90000 that the stock
+# command line names as ttyMSM0.
+#
+# Nothing else is on it yet, and deliberately. boot-progress, sheng-lite, sheng-* and the
+# offline-* keys are all read by code in the board package (package/BootProgress.c,
+# package/BootWatchdogPolicy.c, the legacy-display probe) and by drivers this stage does not
+# select, so on an empty package/ they are inert keys that make the command line look more
+# finished than the build is. Add each one with the code that parses it, and rebuild the
+# payload and boot image together after any change
+# (docs/xnu/boot-arguments#apply-arguments).
+kernel_args = [
+  "-v",
+  "serial=3",
+]
+
+[package]
+# The UniXNU checkout, relative to this repository: scripts/package.sh reads it.
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"ipados-17.7.11-21H461" = "tb9707f_defconfig"
+
+[payload.adt]
+# The Qualcomm SoC id the ADT tool writes into /chosen/chip-id for SM8250 (kona). Same value
+# as every published SM8250 port; it identifies the SoC, not the board.
+chip_id = "0x164"
+# The contiguous window DarwinBoot hands XNU. 4 GiB is the value alioth uses on an 8 GiB
+# SM8250 board, and this board's largest contiguous bank (0xc0000000 .. 0x280000000) is 7 GiB,
+# so it fits. The generator accepts 256 MiB to 8 GiB in 2 MiB steps; raise it only after a
+# real-device out-of-memory or NO WINDOW result, as rmx1971's record documents.
+owned_memory_size = "0x100000000"
+# REQUIRED: supplied on the command line by --unique-chip-id; a literal here would silence
+# the error that protects /chosen/unique-chip-id and /chosen/chip-id from being dropped.
+unique_chip_id = "required"
+packed_data_ramdisk = true

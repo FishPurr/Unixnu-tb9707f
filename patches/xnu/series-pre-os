@@ -1,0 +1,20 @@
+# Board patches that must be applied BEFORE the OS profile's series.
+#
+# zzz-boot-progress.patch, the first entry of the shared OS profile series
+# (profiles/os/ipados-17.7.11-21H461/patches/xnu/series), inserts its stage markers inside a
+# block that another shared patch creates:
+#
+#     #if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR
+#     	extern void sheng_pmgr_run(void);
+#     	sheng_pmgr_run();
+#     #endif
+#
+# That block comes from patches/xnu/sheng-platform-power.patch, which no shared series lists,
+# so without it the OS profile's first patch fails to apply at bsd/kern/bsd_init.c and the
+# kernel build stops before it compiles anything.
+#
+# Applying it here is inert rather than a configuration choice: the patch only adds the block
+# above, and the block is compiled out unless XNU_SHENG_PMGR is 1, which this board does not
+# set. It is a shared file reached through the arch profile root, exactly as the OS series
+# reaches its own arch-prefixed entry.
+arch:../../../patches/xnu/sheng-platform-power.patch

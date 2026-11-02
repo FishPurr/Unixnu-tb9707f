@@ -1,0 +1,28 @@
+# Build outputs and caches (re-derivable)
+/build/
+/Build/
+/Conf/
+/out/
+/.cache/
+/refer/
+
+# Local development files
+*.log
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+
+# Local build inputs: absolute paths and machine-specific seeds
+local.toml
+unixnu.local.toml
+
+# Measurement artefacts that are inputs to a round, not sources
+*.trustcache
+*.dbr
+
+# Local build inputs and extracted artefacts never belong in the repository
+unixnu.lock.tmp

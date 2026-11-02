@@ -1,7 +1,8 @@
 # Build record
 
 What has actually been run for this board, in the order the porting guide gives, with the
-outputs it produced. This is host evidence: no step below has run on a tablet.
+outputs it produced. The build half is host evidence; the last section is what has run on
+the tablet itself.
 
 Host: Ubuntu 24.04 in a QEMU VM (5 vCPU, 8.5 GiB), toolchain from
 `scripts/linux/setup-toolchain.py` at `/opt/unixnu-linux`. The build copy of the device
@@ -38,12 +39,77 @@ unchanged IPSW members, `044-76040-038.dmg.trustcache` (StaticTrustCache) and
 | kernel | `kernel.macho` 51318784 bytes, sha256 `9e3ca1920760feb49903ff6d2ab94befa9b030dfc771a82de7c66da1cfab17e4`, from 916 objects, Mach-O ARM64 execution, 31 prelinked roots |
 | package | `UniXNU.efi` 95232, `UniXNUDxe.efi` 14336, `UniXNURamDiskDxe.efi` 15360 (AARCH64-DEBUG) |
 | firmware | `SILICIUM_UEFI.fd` 3145728 bytes, exactly `FD_SIZE`; uncompressed `FVMAIN.Fv` 8982528 bytes; six modules embedded |
-| payload | `payload.img` 180 MiB, kernel + ADT from `dts/tb9707f.dts` + trust bundle |
-| boot image | `boot.img` 191135744 bytes, sha256 `adb94d3e8e44f783236387f3a3091a27977a6c95b9ce0945dcd990bd56126194`, header version 4 |
+| payload | `payload.img` 94371840 bytes (90 MiB, sized to the 96 MiB boot partition), kernel + ADT from `dts/tb9707f.dts` + trust bundle |
+| boot image | `boot.img` 96763904 bytes, sha256 `0454ddcd414bb7e58d8603a3f0f3276f92035d2ee5efb62bd08c63c43234fa1a`, header version 4 |
 
 The boot image's own verifier unpacks it and compares every part with its input: the gzip
 body round-trips to shim + firmware volume, the appended device tree matches byte for byte,
-and the ramdisk equals the payload.
+and the ramdisk equals the payload. An independent unpack of the same file gives the same
+structure: header version 4, a 112-byte shim whose ARM64 header reads text_offset
+`0x9fc00000` and image_size `0x300070` (= shim + firmware volume exactly), the 3145728-byte
+firmware volume, the 827032-byte appended device tree, and the 94371840-byte FAT payload.
+
+## On the tablet
+
+The unit is connected over adb (root through Magisk) and its bootloader has been entered and
+left several times. Nothing below writes anything except the one `boot_b` flash, which was
+preceded by a dump of both boot partitions.
+
+| Observation | Result |
+| --- | --- |
+| `/proc/device-tree/compatible` | `qcom,kona-mtp qcom,kona qcom,mtp` — kona, not the Xiaomi identity the properties claim |
+| `qcom,msm-id` / `qcom,board-id` | `0x164 0x20001` / `0x2010008` — the board id the vendored `9707f.dts` carries |
+| `/sys/devices/soc0` | `KONA`, family `Snapdragon`, soc_id 356 |
+| `cpu7` max frequency | 3187200 kHz (Snapdragon 870, SM8250-AC); `cpu0` 1804800 kHz |
+| `/proc/device-tree/memory/reg` | three banks: 0x80000000+0x39900000, 0xc0000000+0x140000000, 0x200000000+0x180000000 |
+| `MemTotal` | 11936476 kB — the 12 GiB SKU, not the 8 GiB unit the vendored tree describes |
+| `cont_splash_region` | 0x9c000000+0x2300000, as the vendored tree states |
+| UFS device | Samsung KLUEG8UHDC-B0E1; boot partitions on LUN `sde`, userdata on `sda` |
+| GPT of `sda` | 4096-byte blocks, userdata first_lba 2315048, last_lba 61933562 |
+| `fastboot getvar` | `unlocked: yes`, `product: kona`, `current-slot: a`, `partition-size:boot_a/boot_b 0x6000000`, `partition-size:userdata 0x38DB4D3000` |
+
+```text
+boot_a stock  100663296 bytes  b3c6042975c772a05e1af5477f9a119ee828cd7f26c170e0610c2d22ebf8e521
+boot_b stock  100663296 bytes  b3c6042975c772a05e1af5477f9a119ee828cd7f26c170e0610c2d22ebf8e521
+```
+
+Both dumps were taken through adb before the first write and are kept outside the device. The
+two slots held identical content.
+
+### `fastboot boot` is not implemented
+
+```text
+$ fastboot boot tb9707f-boot.img
+Sending 'boot.img' (94496 KB)                        OKAY [  0.264s]
+Booting                                              FAILED (remote: 'unknown command')
+```
+
+The image is transferred and the command is refused, so this bootloader has no
+boot-from-RAM path. Bring-up has to flash a slot. That is why `docs/device-inputs.md` lists
+`fastboot boot` as a prerequisite to check rather than assume.
+
+### The flash that was performed
+
+With `current-slot: a`, writing `boot_b` changes nothing about what the tablet boots, so the
+image could be installed and verified with the running system untouched:
+
+```text
+$ fastboot flash boot_b tb9707f-boot.img
+Sending 'boot_b' (94496 KB)                          OKAY [  0.227s]
+Writing 'boot_b'                                     OKAY [  1.522s]
+
+$ dd if=/dev/block/by-name/boot_b ... | head -c 96763904 | sha256sum
+0454ddcd414bb7e58d8603a3f0f3276f92035d2ee5efb62bd08c63c43234fa1a
+```
+
+The readback matches the image byte for byte and the rest of the 96 MiB partition is zero.
+
+### What has not been done
+
+`fastboot --set-active=b` has not been run. It is the step that actually boots UniXNU, and
+it cannot be confirmed without looking at the panel: the first stage's only log channel is
+the firmware framebuffer, and no serial console is wired up. Recovery is
+`fastboot --set-active=a`, since `boot_a` and the whole of Android are untouched.
 
 ## What the build cost, and why
 

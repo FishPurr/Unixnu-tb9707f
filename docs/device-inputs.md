@@ -1,5 +1,11 @@
 # Device inputs to extract from the TB-9707F
 
+**Status: done.** Every input this page asks for has been read from the unit and is in
+`board.toml` and `dts/tb9707f.dts`; the results are tabulated in
+[`build-record.md`](build-record.md#on-the-tablet). The page is kept as the procedure,
+because the numbers below are what a second unit, or this one after a ROM change, has to be
+re-read against.
+
 Every value in `board.toml` and `dts/tb9707f.dts` that is a `REQUIRED_` token or a
 zero has to come from this tablet. This page is the extraction list: what to run, what it
 produces, and which file it replaces.
@@ -13,7 +19,7 @@ value produces a silent failure at handoff rather than an error.
 | Requirement | How to check |
 | --- | --- |
 | Bootloader unlocked | `fastboot getvar all` reports `unlocked: yes`, or the boot screen says so. Lenovo issues an unlock file per device; without it nothing else here matters. |
-| `fastboot boot` accepted | `fastboot boot <any-boot.img>` must not return `FAILED (remote: 'unknown command')`. Some Lenovo units allow `fastboot flash` but not `boot`. |
+| `fastboot boot` accepted | Measured on this unit: **not implemented**. `fastboot boot` transfers the image (`Sending 'boot.img' … OKAY`) and then answers `FAILED (remote: 'unknown command')`, so bring-up has to flash a slot. Keep `boot_a` untouched and use `boot_b`. |
 | Root shell on stock Android | `adb shell su -c id` prints `uid=0`. Needed for `dd` and for `/proc/device-tree`. |
 | A host with adb + fastboot | `platform-tools`. |
 

@@ -15,13 +15,21 @@ verified. Read <https://unixnu.com/porting/records> for its levels.
 
 ## State
 
-**Scaffold, resolve-verified.** `unixnu defconfig`, `unixnu fetch` and `unixnu status`
-complete against this repository, the board DTS compiles against the SM8250 DTSI, and
-`scripts/porting-record.py check` reports 13 structured areas. Nothing has run on the
-tablet and no image has been built.
+**Built and installed; not yet booted.** Every stage builds on the host and the boot image
+is written to `boot_b`, verified byte for byte. The tablet still boots Android from slot
+`a`; selecting slot `b` is the remaining step, and it needs someone watching the panel
+because this bootloader has no `fastboot boot` and no serial console is wired up yet.
+See [`docs/build-record.md`](docs/build-record.md).
 
-What is already answered without touching the device, because upstream Mu-Silicium
-vendors this model's own device tree and firmware platform:
+Measured on the unit itself: `compatible` is `qcom,kona-mtp qcom,kona qcom,mtp`,
+`qcom,msm-id` is `0x164 0x20001`, `qcom,board-id` is `0x2010008`, `cpu7`'s maximum
+frequency is 3187200 kHz, the bootloader reports `product: kona` and `unlocked: yes`, and the
+RAM is ~11.9 GiB across three banks. The unit answers `ro.product.device=sheng` and
+`ro.product.model=24018RPACC` because it runs a modified ROM that presents a Xiaomi identity;
+no value here is taken from a property a ROM can rewrite.
+
+Values that upstream Mu-Silicium already answers for this model, because it vendors the
+device tree and the platform package:
 
 | Input | Value | Source |
 | --- | --- | --- |
@@ -38,9 +46,18 @@ vendors this model's own device tree and firmware platform:
 | Console | `ttyMSM0`, GENI UART at 0xa90000 | stock kernel command line |
 | Boot state | the captured tree reports `verifiedbootstate=orange` (unlocked) | stock kernel command line |
 
-Still required from the tablet, and guarded by `scripts/check-tb9707f.py`:
-the `userdata` GPT geometry, the `boot` partition size, and confirmation of the RAM SKU
-and the SoC variant. See [`docs/device-inputs.md`](docs/device-inputs.md).
+Measured on the unit, and cross-checked against the bootloader:
+
+| Input | Value | Confirmed by |
+| --- | --- | --- |
+| DRAM | three banks, ~11.9 GiB; handoff range 0xc0000000+0x2c0000000 (11 GiB) | `/proc/device-tree/memory/reg`, `MemTotal: 11936476 kB` |
+| userdata | first_lba 2315048, last_lba 61933562, 4096-byte blocks | `partition-size:userdata 0x38DB4D3000` |
+| boot partitions | 100663296 bytes each (96 MiB) | `partition-size:boot_a/boot_b 0x6000000` |
+| Slots | `a` active; `boot_a` and `boot_b` held identical stock content | `current-slot: a`, partition dumps |
+| Firmware state | `unlocked: yes`, `product: kona` | `fastboot getvar` |
+| `fastboot boot` | **not implemented** — `FAILED (remote: 'unknown command')` | measured; bring-up must flash a slot |
+
+See [`docs/device-inputs.md`](docs/device-inputs.md) for how each was read.
 
 ## Device specifications (vendor specification, not yet device-verified)
 

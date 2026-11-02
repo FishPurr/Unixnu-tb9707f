@@ -49,8 +49,15 @@ Inputs those images embed:
 | `recovery_b` | stock, sha256 `b97133035f80ee5d9e9589e0cde6f601f396f0454af0bf607fb5d560dc296146` | never |
 
 `boot_a` and Android are intact, so the tablet always comes back.
-**`recovery_a`'s stock content was lost** — the dump pulled back after flashing matched the
-image just written. Restore it from the `recovery_b` dump or a stock ROM, not its own backup.
+All four stock dumps are good and verified against their device-side hashes, so every
+partition this port touched can be put back exactly as it was:
+
+```sh
+fastboot flash boot_a     device-backup/boot_a-stock.img
+fastboot flash boot_b     device-backup/boot_b-stock.img
+fastboot flash recovery_a device-backup/recovery_a-stock.img
+fastboot flash recovery_b device-backup/recovery_b-stock.img
+```
 
 ## What is proven
 

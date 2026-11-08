@@ -136,6 +136,22 @@ MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
 BUILDID_STRING = "tb9707f-research"
 
+# The boot image parameters. The documentation makes Resources/Configs/9707f.toml the default
+# and this table the override, and this board needs the override: upstream's config asks for
+# header version 4, while both the stock boot and the stock recovery image on this unit are
+# header VERSION 2. Measured from those images, all four fields identical between them:
+#   page 4096, kernel_addr 0x8000, ramdisk_addr 0x1000000, tags_addr 0x100, header_size 1660.
+# A version 4 image written to boot_b and to recovery_a did not run; the bootloader fell back
+# to fastboot both times. Everything below is the stock value, expressed as the offsets
+# mkbootimg takes, with base 0 because these addresses are absolute.
+[bootimg.image]
+header_version = 2
+base = 0x0
+kernel_offset = 0x8000
+ramdisk_offset = 0x1000000
+tags_offset = 0x100
+pagesize = 4096
+
 [payload]
 volume = "TB9707FESP"
 # boot_a and boot_b are each 100663296 bytes (96 MiB) on this unit. The boot image is the

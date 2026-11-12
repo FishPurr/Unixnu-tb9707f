@@ -9,7 +9,12 @@ CONFIG_XNU_BUILD_ARCHIVES=y
 CONFIG_XNU_SOURCE_CORECRYPTO14=y
 CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_SOURCE_MOCKFS=n
-CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+# The prelinked provider, not the source one. With "source" the kernel bootstraps the compiled
+# corecrypto and runs its FIPS power-on self-test, which fails on this board with
+# "FIPS Kernel POST Failed (-2074)" at corecrypto_kext.c:552 and panics after PE_init_iokit.
+# "prelinked" omits only the source-provider entry in prng_random.o so the original prelinked
+# corecrypto initialises normally, which is what sheng and marble run.
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_ARMVIRT_PLATFORM=n

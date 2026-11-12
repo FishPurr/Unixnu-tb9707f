@@ -167,11 +167,17 @@ board's DRAM) and zeroes it, so the CPU took an external abort with no console t
 `CONFIG_XNU_DT_PANIC_REGION=y` takes the device-tree branch instead, the console initializes,
 and the kernel now walks the whole `kernel_bootstrap_log` ladder.
 
-Current frontier: the last panel line is `thread_daemon_init`, so the kernel is inside
-`thread_daemon_init()` (`osfmk/kern/thread.c`), which creates three kernel threads through
-`mpsc_daemon_queue_init_with_thread`. Next questions, in order: does `kernel_thread_start`
-return, then `machine_thread_create`, then the exception/FP state it sets up — one call site per
-boot with the stage-4 reset stub.
+That was resolved too. `CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"` removes the source
+corecrypto FIPS self-test that panicked with "FIPS Kernel POST Failed (-2074)" right after
+`PE_init_iokit`. The kernel now walks the whole bootstrap phase list and the whole `bsd_init`
+initializer sequence, and stops at `bsd_init: calling setconf` — inside `IOFindBSDRoot()`,
+waiting for a block device to publish a BSD root. That is the boundary of a kernel with no
+storage transport.
+
+**The next milestone is storage**: `build/storage-abi/interface-audit.json` (which needs the
+live metadata snapshot from the QEMU harness), then a bindings archive for `NativeUfsBlock`,
+then `configs/tb9707f_storage_defconfig`. QEMU is already in the VM: `~/qemu/usr/bin/qemu-system-aarch64`
+with `LD_LIBRARY_PATH=$HOME/qemu-libs/usr/lib/x86_64-linux-gnu`.
 
 Current configuration: `kernel_args = ["-v"]`, no entry probe and no panic screen in the
 payload. Working artifacts: `vm-artifacts/kernel-text-working-20261112.macho` and

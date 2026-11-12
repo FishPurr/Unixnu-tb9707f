@@ -1,0 +1,30 @@
+From tb9707f-trace-startup
+Subject: [PATCH 3/3] kern: print a done marker before each later bootstrap phase
+
+kernel_bootstrap_thread reports each phase before it starts it, so a boot that stops inside a
+phase leaves the panel on that phase's name. These markers print just before the *next* phase
+is announced, so a marker means the previous phase returned: the last marker is the phase that
+completed and the phase that stops is the one named after it.
+
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -641,3 +641,4 @@
+ 	kernel_bootstrap_thread_log("thread_bind");
++	boot_progress_stage("tb9707f: thread daemon and thread call done");
+ 	thread_bind(processor);
+ 
+@@ -647,3 +648,4 @@
+ 	kernel_bootstrap_thread_log("mapping_adjust");
++	boot_progress_stage("tb9707f: thread bind done");
+ 	mapping_adjust();
+ 
+@@ -653,3 +655,4 @@
+ 	kernel_bootstrap_thread_log("clock_service_create");
++	boot_progress_stage("tb9707f: mapping adjust done");
+ 	clock_service_create();
+ 	boot_progress_start();
+@@ -660,3 +663,4 @@
+ 	device_service_create();
++	boot_progress_stage("tb9707f: clock service done");
+ 
+ 	phys_carveout_init();

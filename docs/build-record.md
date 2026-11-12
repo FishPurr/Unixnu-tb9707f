@@ -330,3 +330,41 @@ what localised this to a single call, and it marks the boot-args video base **an
 `PE_state.video.v_baseAddr` with the b0 bit — `PE_init_platform` copies the address into
 `PE_state.video` before `arm_vm_init` runs, so marking only the boot args changed nothing that
 `initialize_screen` reads.
+## 2026-11-12 (cont.): the kernel boots into bsd_init and waits for a root device
+
+Two more switches stood between "console" and an OS:
+
+1. `CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"`. With `"source"` the kernel bootstraps the
+   compiled corecrypto and runs its FIPS power-on self-test, which fails on this board:
+   `panic(cpu 0 ...): "FIPS Kernel POST Failed (-2074)!" @corecrypto_kext.c:552`, right after
+   `PE_init_iokit`. The prelinked provider omits only the source-provider entry in
+   `prng_random.o` so the original prelinked corecrypto initialises instead — the
+   configuration sheng and marble run.
+2. Nothing else. The kernel then walked the whole bootstrap-thread phase list (the
+   `tb9707f:` done markers from `patches/xnu/tb9707f-trace-startup.patch` confirm
+   thread_daemon, thread_call, thread_bind, mapping_adjust and clock_service all returned),
+   `kdp_init`, `bootprofile_init`, `sysctl`, and `PE_init_iokit`.
+
+The panel then shows the entire `bsd_init` initializer sequence — `IOKitInitializeTime`,
+`vfsinit`, `abinit`, `kqueue_init`, `eventhandler_init`, `aio_init`, `socketinit`,
+`domaininit`, `memorystatus_init`, `bsd_autoconf`, `loopattach`, `ether_family_init`,
+`net_init_run`, `inittodr` — and stops at:
+
+```
+bsd_init: calling setconf
+```
+
+`setconf()` calls `IOFindBSDRoot()` and nothing after it prints, so the kernel is waiting for a
+block device to publish a BSD root. That is the honest boundary of the bring-up configuration:
+this kernel has no storage transport, so no BSD root ever appears.
+
+**Next milestone is the storage stage**: the UFS transport plus the owner-verified root, which
+needs `build/storage-abi/interface-audit.json` (and therefore the live metadata snapshot
+captured with the QEMU harness) and a bindings archive for `NativeUfsBlock`. QEMU itself is no
+longer missing — `qemu-system-aarch64` 10.2.1 is unpacked at `~/qemu` with its libraries in
+`~/qemu-libs`.
+
+Working artifacts for this state:
+`vm-artifacts/kernel-prelinked-20261112.macho`,
+`out/2026-11-12/tb9707f-boot-v2-prelinked-20261112.img`. The kernel now prints; every line below
+`bsd_init: calling setconf` in a later image is progress, not a new fault.

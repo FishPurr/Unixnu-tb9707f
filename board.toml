@@ -75,6 +75,11 @@ archives = [
   "component:SoftwareAES",
   "build-software-aes-bindings.py",
   "build-libpthread-kernel.py",
+  # The board's boot-progress object: with CONFIG_XNU_BOOT_PROGRESS on, the kernel redirects
+  # PE_kputc and vcputc to boot_progress_putc once the framebuffer is bound, so every kprintf
+  # from that point reaches the panel. scripts/build-boot-progress.py compiles it with the
+  # recorded command line of osfmk/DEVELOPMENT/video_console.o so the ABI matches.
+  "build-boot-progress.py",
 ]
 
 # [kernel.prelink] is completed with [payload.adt] from the same measurement set; see
@@ -183,31 +188,18 @@ kernel_args = [
   "serial=3",
 ]
 
-# The documented procedure for a panel that stops on the green handoff band
-# (docs/guide/debugging#green-bar). DarwinBoot draws that band after ExitBootServices and
-# before the branch to XNU, so it says the loader handed off and nothing about what the
-# kernel did next. The probe patches the payload copy of the kernel to draw a blue band when
-# its entry code has run with the MMU off and a magenta band when it reaches the point just
-# before enabling the MMU, and --no-reset keeps the image on the panel for a photograph.
-# This board has no UART and no kernel display component yet, so the bands are the only
-# kernel-side signal available.
+# The entry probe answered what it could: green, blue and magenta bands together mean the
+# kernel entry code ran with the MMU off and reached the point just before enabling it, and a
+# reset after _arm_vm_init means the page-table build returned. Those are the last two things
+# a colour band or a reset can tell us, and each costs a flash.
 #
-# panic_screen is off on purpose. Both the panic screen and the stage-3 reset stub live in the
-# zero padding after the kernel entry, and the two together do not fit: with both requested the
-# patch step stops with "panic screen is 0xa1f bytes at ..., the padding ends at ...". The bars
-# have already answered what the panic screen would have answered for this boot, and the reset
-# checkpoint is what is needed next, so the reset wins.
+# The bands are therefore replaced by the text channel: CONFIG_XNU_BOOT_PROGRESS plus
+# package/BootProgress.c (built by scripts/build-boot-progress.py). Once the kernel binds the
+# framebuffer, the patch sends every kprintf to boot_progress_putc, so the panel shows the
+# kernel's own log instead of one bit per boot.
 #
-# Stage 3 of the same probe has no band: it waits a few seconds after the MMU is on and then
-# resets with PSCI SYSTEM_RESET, so a reboot after that delay is the only evidence that the
-# MMU enable completed. The panel has already shown green, blue and magenta, which is the
-# documented reading for "entry code ran with the MMU off and reached the point just before
-# enabling it"; this key is the next checkpoint in that chain.
-#
-# The reset makes the board loop: it comes back up on the same slot and resets again. Escape
-# by power cycling and entering fastboot, then fastboot --set-active=a.
-entry_probe_reset_delay = 6
-
+# panic_screen stays off: it shares the zero padding after the kernel entry with the probe and
+# the two do not both fit, and with the text channel a panic message reaches the panel anyway.
 [package]
 # The UniXNU checkout, relative to this repository: scripts/package.sh reads it.
 unixnu = "../UniXNU"

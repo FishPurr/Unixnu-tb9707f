@@ -21,4 +21,11 @@ CONFIG_XNU_NATIVE_UFS=n
 CONFIG_XNU_NATIVE_ADRENO=n
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+# The text channel, and why it is off for now. package/BootProgress.c and its archive recipe
+# are written and build cleanly, but scripts/build-xnu-4k-baseline.sh gates the switch:
+#   "Boot progress requires the audited UFS/owner-root and source-corecrypto build"
+# It demands XNU_NATIVE_UFS=1 and XNU_OWNER_ROOT_AUDIT=1 alongside the source-corecrypto
+# build, because the board diagnostics it was written for reach storage through those paths.
+# Turning the switch on without a UFS driver stops the kernel build rather than producing a
+# weaker image. So the text channel arrives with the storage stage, not before it.
 CONFIG_XNU_BOOT_PROGRESS=n

@@ -224,6 +224,37 @@ boot_progress_putc(char c)
 	}
 }
 
+/*
+ * Print one 64-bit value as label and sixteen hex digits.
+ *
+ * The audit for the original storage ABI wants the live block-storage metaclass words and the
+ * translation registers, and this board's only channel is the panel: sixteen digits per line,
+ * one value per line, is something a person can read back exactly.
+ */
+void
+boot_progress_value(const char *label, uint64_t value)
+{
+	static const char digits[] = "0123456789abcdef";
+	char line[34];
+	unsigned at = 0;
+
+	if (!bound || label == NULL) {
+		return;
+	}
+	glyph('\n');
+	while (*label != '\0' && at < 20) {
+		line[at++] = *label++;
+	}
+	line[at++] = ':';
+	line[at++] = ' ';
+	for (int shift = 60; shift >= 0; shift -= 4) {
+		line[at++] = digits[(value >> shift) & 0xf];
+	}
+	for (unsigned i = 0; i < at; i++) {
+		glyph(line[i]);
+	}
+}
+
 void
 boot_progress_stage(const char *message)
 {

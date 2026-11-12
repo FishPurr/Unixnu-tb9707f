@@ -188,6 +188,32 @@ status when `patch-xnu-entry-probe.py` cannot resolve a symbol name; a failing
 `./unixnu build kernel` followed by payload and boot-image steps ships the previous kernel; and a
 kernel compile error can produce no `error:` line in the captured log at all.
 
+## The QEMU harness, as far as it is prepared
+
+The storage ABI audit needs a live snapshot the harness produces, and the harness pieces are now
+in place except the boot itself:
+
+```sh
+export PATH=$HOME/qemu/usr/bin:$PATH
+export LD_LIBRARY_PATH=$HOME/qemu-libs/usr/lib/x86_64-linux-gnu
+qemu-system-aarch64 --version        # 10.2.1
+# AAVMF code image, extracted from the qemu-efi-aarch64 .deb:
+#   $HOME/qemu-efi/usr/share/qemu-efi-aarch64/QEMU_EFI.fd
+#   $HOME/qemu-efi/usr/share/AAVMF/AAVMF_CODE.fd (+ vars)
+```
+
+`package/Scripts/qemu-run.py <esp> --firmware <QEMU_EFI.fd> --log <file>` boots an ESP under that
+UEFI and drives the menu; `scripts/qemu-entry/gdb-stop.py <address> --esp <esp> --firmware <fd>
+--kernel <kernel.macho> --read-memory ... --system-registers` is the stop-and-dump front end the
+audit consumes. `make-dt.py --armvirt --armcpu ...` writes the QEMU device tree.
+
+The freshly built EFI applications are at
+`out/tb9707f/ipados-17.7.11-21H461/tb9707f/package/Build/Out/AARCH64-*/UniXNU.efi`
+(and UniXNUDxe.efi, UniXNURamDiskDxe.efi, XnuTest.efi). What is still missing is an ESP that
+boots **this kernel** under AAVMF: EFI/BOOT/BOOTAA64.EFI, the kernel image, a QEMU ADT and a
+`unixnu.toml` entry, plus whatever loader path UniXNU uses for a kernel entry. That staging is
+the remaining work before the audit can run.
+
 ## Getting the tablet back
 
 `boot_a` and Android are untouched, so `fastboot --set-active=a` always returns the unit.

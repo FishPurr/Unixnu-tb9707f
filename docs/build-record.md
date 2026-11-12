@@ -297,3 +297,36 @@ the last successful early-bind build. The working kernel is kept at
 | `./unixnu build kernel ``|| exit`` in a retry loop, kernel fails, payload and bootimg still run | identical symptom: the previous kernel ships |
 | A C compile error inside the kernel build produces no `error:` line in the captured log | the recipe fails silently; compile the object by hand from its `.o.json` to see why |
 | `arm_init.o` left over from an older source | the new code never links; delete the object and its record |
+## 2026-11-12 (cont.): the console comes up, and the kernel reaches thread daemon init
+
+One more silent abort stood between "text works" and "the console exists":
+
+`PE_create_console()` starts with `check_for_panic_log()`, and pexpert's **BCM2837** machine
+header — the one this build selects — defines `PLATFORM_PANIC_LOG_PADDR 0x3c0fc000`. That is a
+Raspberry Pi address; this board's DRAM starts at `0x80000000`. The no-DT branch of that check
+maps the address with `ml_io_map_wcomb` and then `bzero`s it, so the write lands in memory the
+board does not have, the CPU takes an external abort, and nothing can report it — the panel just
+stopped after `tb9707f: create console`.
+
+`CONFIG_XNU_DT_PANIC_REGION=y` (what sheng sets) selects the device-tree branch instead, which
+returns quietly when `/pram` is absent. With it the console initializes and the kernel walks the
+whole `kernel_bootstrap_log` ladder.
+
+Frontier now: the last line is `thread_daemon_init`, i.e. the kernel printed that phase and is
+inside `thread_daemon_init()` in `osfmk/kern/thread.c`, which creates three real kernel threads
+through `mpsc_daemon_queue_init_with_thread` (thread-stack, thread-exception,
+thread-backtrace). The next question is which part of kernel thread creation stops: candidates
+are `kernel_thread_start` itself, `machine_thread_create`, and the exception/FP state setup it
+performs.
+
+Working artifacts for this state: `vm-artifacts/kernel-dtpanic-20261112.macho` and
+`out/2026-11-12/tb9707f-boot-v2-dtpanic-20261112.img`.
+
+### Two more markers worth keeping
+
+`patches/xnu/tb9707f-early-bind.patch` now also drops `boot_progress_stage("tb9707f: create
+console")` before `PE_create_console()` and `("tb9707f: console created")` after it, which is
+what localised this to a single call, and it marks the boot-args video base **and**
+`PE_state.video.v_baseAddr` with the b0 bit — `PE_init_platform` copies the address into
+`PE_state.video` before `arm_vm_init` runs, so marking only the boot args changed nothing that
+`initialize_screen` reads.

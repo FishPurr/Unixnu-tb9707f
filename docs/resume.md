@@ -161,9 +161,17 @@ The panel ends at `kprintf initialized`, which is the `kprintf` in `arm_init` im
 before `PE_create_console()`. So the kernel runs `kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF)`
 and stops inside the video console initialization.
 
-Next: bisect `PE_create_console` → `PE_initialize_console` → `initialize_screen` with
-`entry_probe_reset_after`/`entry_probe_reset_in` (exact `llvm-nm` names), one call site per
-boot. After the console is up, `-v` output goes to the panel by itself.
+That was resolved: `PE_create_console()` first calls `check_for_panic_log()`, which under the
+BCM2837 machine header maps `PLATFORM_PANIC_LOG_PADDR 0x3c0fc000` (a Pi address, below this
+board's DRAM) and zeroes it, so the CPU took an external abort with no console to report it.
+`CONFIG_XNU_DT_PANIC_REGION=y` takes the device-tree branch instead, the console initializes,
+and the kernel now walks the whole `kernel_bootstrap_log` ladder.
+
+Current frontier: the last panel line is `thread_daemon_init`, so the kernel is inside
+`thread_daemon_init()` (`osfmk/kern/thread.c`), which creates three kernel threads through
+`mpsc_daemon_queue_init_with_thread`. Next questions, in order: does `kernel_thread_start`
+return, then `machine_thread_create`, then the exception/FP state it sets up — one call site per
+boot with the stage-4 reset stub.
 
 Current configuration: `kernel_args = ["-v"]`, no entry probe and no panic screen in the
 payload. Working artifacts: `vm-artifacts/kernel-text-working-20261112.macho` and

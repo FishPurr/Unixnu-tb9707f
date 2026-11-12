@@ -224,8 +224,11 @@ timeout = 3
 # finished than the build is. Add each one with the code that parses it, and rebuild the
 # payload and boot image together after any change
 # (docs/xnu/boot-arguments#apply-arguments).
+# keepsyms keeps the panic symbolication; it is here because the seal step passes these as one
+# --kernel-args token, and a lone "-v" is read as an option by its argument parser.
 kernel_args = [
   "-v",
+  "keepsyms=1",
 ]
 
 # The entry probe answered what it could: green, blue and magenta bands together mean the

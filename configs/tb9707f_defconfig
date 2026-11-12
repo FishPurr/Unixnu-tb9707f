@@ -14,6 +14,13 @@ CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 CONFIG_XNU_NATIVE_ARCH_TIMER=y
+# The panic-log check in PE_create_console() maps PLATFORM_PANIC_LOG_PADDR, which pexpert's
+# BCM2837 machine header sets to 0x3c0fc000 -- a Raspberry Pi address, below this board's DRAM
+# at 0x80000000. Mapping and zeroing it is what stopped the kernel at "create console": the
+# write has nowhere to land and the CPU takes an external abort with no console to report it.
+# This switch takes the device-tree branch of check_for_panic_log() instead, which returns
+# quietly when /pram is absent.
+CONFIG_XNU_DT_PANIC_REGION=y
 # SM8250 (kona) implements ARMv8.1 PAN, so copyin/copyout must manage it at exception entry.
 # alioth sets this; the j716f port reached the kernel without it and had no need of it while
 # running no userland-facing copy path.

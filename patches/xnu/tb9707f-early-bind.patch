@@ -1,41 +1,64 @@
 From tb9707f-early-bind
-Subject: [PATCH 2/2] arm: bind the firmware window right after arm_vm_init
+Subject: [PATCH 2/2] arm: mark the firmware window physical, bind it early, trace the console
 
-The text channel's upstream bind point is video_console, which does not exist until
-PE_create_console. This board stops between arm_vm_init returning and that call, so the one
-instrument that could say where -- kernel_bootstrap_log, which the patch routes through
-boot_progress_stage -- has no drawing surface. pmap_bootstrap has run by then and ml_io_map is
-what pexpert uses for its own device windows, so the boot-args window can be mapped and bound
-here. It must be a device mapping: the cacheable physmap alias of the same pages accepts the
-writes and the display never sees them.
+initialize_screen maps the framebuffer only when makeMapping = (kernel_map == VM_MAP_NULL)
+|| (1 & v_baseAddr): the low bit of the boot-args video base is the b0 marker for a physical
+address. DarwinBoot hands over the raw GOP address, and PE_init_platform copies it into
+PE_state.video before arm_vm_init runs, so XNU took 0xC9C00000 for an already mapped kernel
+address and the bind inside the console setup wrote there with the MMU on. Both copies are
+marked here because initialize_screen reads the PE_state one.
+
+The block also binds the window early, device-mapped, because the upstream hook lives in
+vc_set_vinfo, which does not exist until PE_create_console; and it drops two stage markers
+around PE_create_console so the panel says whether that call is what stops.
 
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -534,7 +534,27 @@
+@@ -534,7 +534,40 @@
  	boot_progress_stage("arm_vm_init enter");
  	arm_vm_init(xmaxmem, args);
  	boot_progress_stage("arm_vm_init returned");
  
 +	/*
-+	 * tb9707f: bind the firmware window here instead of waiting for video_console.
-+	 * The upstream hook binds from vc_set_vinfo, which does not exist until
-+	 * PE_create_console, and this board stops somewhere in the startup phases that
-+	 * kernel_bootstrap_log reports before it. ml_io_map is what pexpert itself uses
-+	 * for the GIC and the timer, so the window arrives device-mapped and uncached:
-+	 * a write through the cacheable physmap alias stays in cache and never reaches
-+	 * the display.
++	 * tb9707f: two things the firmware window needs before anything reads it.
++	 *
++	 * First, the b0 convention. initialize_screen decides whether it has to map the
++	 * framebuffer with makeMapping = (kernel_map == VM_MAP_NULL) || (1 & v_baseAddr),
++	 * i.e. a physical address is marked by its low bit and anything else is taken as an
++	 * already-mapped kernel address. DarwinBoot passes the raw GOP address, so XNU
++	 * treated 0xC9C00000 as a virtual address and the first bind inside the console
++	 * setup wrote there with the MMU on. PE_init_platform copies that address into
++	 * PE_state.video long before this point, which is why both copies are marked:
++	 * initialize_screen reads the PE_state one.
++	 *
++	 * Second, bind early and device-mapped. The upstream hook binds from vc_set_vinfo,
++	 * which does not exist until PE_create_console, and the phases that
++	 * kernel_bootstrap_log reports before that have nowhere to print. ml_io_map is what
++	 * pexpert uses for the GIC and the timer; a cacheable physmap alias of the same
++	 * pages takes the writes and the display never sees them.
 +	 */
 +	if (args->Video.v_baseAddr != 0 && args->Video.v_height != 0 &&
 +	    args->Video.v_rowBytes != 0) {
++		vm_offset_t video_pa = (vm_offset_t)(args->Video.v_baseAddr & ~3ULL);
 +		vm_size_t video_bytes = (vm_size_t)args->Video.v_rowBytes * (vm_size_t)args->Video.v_height;
-+		vm_offset_t video = ml_io_map((pmap_paddr_t)args->Video.v_baseAddr, video_bytes);
++		vm_offset_t video = ml_io_map((pmap_paddr_t)video_pa, video_bytes);
 +
 +		if (video != 0) {
 +			boot_progress_bind((uintptr_t)video, (unsigned)args->Video.v_width,
 +			    (unsigned)args->Video.v_height, (unsigned)args->Video.v_rowBytes,
 +			    (unsigned)(args->Video.v_depth & 0xff));
++			boot_progress_stage("tb9707f: video bound");
 +		}
++		args->Video.v_baseAddr = (uint64_t)video_pa | 1;
++		PE_state.video.v_baseAddr = (uint64_t)video_pa | 1;
 +	}
  	if (debug_boot_arg) {
  		patch_low_glo();
  	}
+@@ -621,4 +654,6 @@
++	boot_progress_stage("tb9707f: create console");
+ 	PE_create_console();
++	boot_progress_stage("tb9707f: console created");
+ 
+ 	/* setup console output */
+ 	PE_init_printf(FALSE);

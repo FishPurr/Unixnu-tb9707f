@@ -183,6 +183,31 @@ kernel_args = [
   "serial=3",
 ]
 
+# The documented procedure for a panel that stops on the green handoff band
+# (docs/guide/debugging#green-bar). DarwinBoot draws that band after ExitBootServices and
+# before the branch to XNU, so it says the loader handed off and nothing about what the
+# kernel did next. The probe patches the payload copy of the kernel to draw a blue band when
+# its entry code has run with the MMU off and a magenta band when it reaches the point just
+# before enabling the MMU, and --no-reset keeps the image on the panel for a photograph.
+# This board has no UART and no kernel display component yet, so the bands are the only
+# kernel-side signal available.
+#
+# panic_screen is off on purpose. Both the panic screen and the stage-3 reset stub live in the
+# zero padding after the kernel entry, and the two together do not fit: with both requested the
+# patch step stops with "panic screen is 0xa1f bytes at ..., the padding ends at ...". The bars
+# have already answered what the panic screen would have answered for this boot, and the reset
+# checkpoint is what is needed next, so the reset wins.
+#
+# Stage 3 of the same probe has no band: it waits a few seconds after the MMU is on and then
+# resets with PSCI SYSTEM_RESET, so a reboot after that delay is the only evidence that the
+# MMU enable completed. The panel has already shown green, blue and magenta, which is the
+# documented reading for "entry code ran with the MMU off and reached the point just before
+# enabling it"; this key is the next checkpoint in that chain.
+#
+# The reset makes the board loop: it comes back up on the same slot and resets again. Escape
+# by power cycling and entering fastboot, then fastboot --set-active=a.
+entry_probe_reset_delay = 6
+
 [package]
 # The UniXNU checkout, relative to this repository: scripts/package.sh reads it.
 unixnu = "../UniXNU"

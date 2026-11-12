@@ -135,3 +135,165 @@ Two more are properties of the platform rather than defects, and are recorded in
 `README.UniXNU.md` in the firmware repository: `DiskIoDxe` and `FatDxe` must not be added to
 9707fPkg (its own includes already embed them, and a duplicate GUID fails `GenFv`), and
 BootShim's ARM64 `image_size` must cover the shim plus the volume.
+## 2026-11-12: the owner-verified root input, and where storage actually stops
+
+The storage stage did not fail on the UFS driver. It failed on the two qualification inputs
+that sit between the driver and the linker, and both of them turned out to be reachable from
+this Linux build host except for one capture that needs QEMU.
+
+### The SystemOS policy and the probe archive
+
+`scripts/build-xnu-4k-baseline.sh` refuses `XNU_BOOT_PROGRESS` without
+`XNU_NATIVE_UFS=1` and `XNU_OWNER_ROOT_AUDIT=1`, and `XNU_VERIFIED_ROOT_PROBE=1` in turn
+requires `build/verified-root-xnu/libVerifiedRootProbe.a`. Upstream produces that archive in
+two steps: `scripts/build-owner-os-policy.py` signs a volume on macOS through `hdiutil`,
+`diskutil` and `/dev/rdiskN`, and `scripts/build-verified-root-probe.py` cross-builds the
+archive around the result.
+
+Neither step needs a Mac for this board. The SystemOS member of the selected IPSW,
+`044-76034-038.dmg`, is 3303014400 bytes, exactly 806400 blocks of 4096, and its SHA-256 is
+`b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f` — the digest the probe
+recipe records, so this IPSW is the one the profile was qualified against. Its APFS volume
+UUID is `8846FE78-2910-4297-AF97-D59BB6F8FC16`, read from the volume superblock at block 4543.
+`kits/VerifiedRoot/tools/manifest.py` signs the block table with a 3072-bit owner key, and
+`kits/VerifiedRoot/src/verified_root.c` with `tests/openssl_provider.c` builds a host library
+that re-reads all 806400 blocks through the same parser the kernel uses.
+
+`scripts/build-verified-root-bundle.py` is that recipe. It writes
+`build/verified-root-systemos/` and then cross-builds `build/verified-root-xnu/libVerifiedRootProbe.a`
+(25862708 bytes) with two deltas from the upstream probe script, both recorded in its
+docstring: the recorded `bsd_init.o` command line passes `-I build/xnu/ios-obj/EXPORT_HDRS/libsa`
+before anything has exported that directory, and it turns `-Wunsafe-buffer-usage` and
+`-Wshadow-header` into errors for freestanding kit code.
+
+### The storage ABI audit
+
+Linking `libShengUfs.a` then failed on the original-ABI names the prelinked kernel does not
+export: `__ZN7IOMedia9metaClassE`, `__ZNK20IOBlockStorageDevice11getPropertyEPK8OSSymbol`,
+`__ZTV20IOBlockStorageDevice`, plus `_verified_root_policies` and
+`_native_verified_block_root_authorized`. Those are what a bindings archive supplies, and the
+bindings come from `build/storage-abi/interface-audit.json`.
+
+`scripts/audit-storage-interface.py` runs on Linux with three substitutions: `UNIXNU_SDKROOT`
+pointing at the tree's `fakeroot` (the `xcrun` shim resolves `-show-sdk-path` from it),
+`dwarfdump` resolving to `llvm-dwarfdump`, and `-Wno-missing-designated-field-initializers`
+because this clang reports new missing-field diagnostics in XNU's own headers. With those it
+compiles the public Darwin 23 `IOBlockStorageDevice.cpp` and confirms the facts the bindings
+depend on: the 0x90 instance size, the 190-slot dispatch table and the 14
+`___cxa_pure_virtual` traps, all matching the original kernelcache extents.
+
+It then asks for `build/darwinboot-storage-native-metadata/gdb-stop.json`: a live snapshot of
+the running kernel's storage metadata, captured with `scripts/qemu-entry/gdb-stop.py` in the
+native APFS scenario. That is the one input this environment cannot produce — there is no
+`qemu-system-aarch64` on the build host and no sudo to install one.
+
+`scripts/build-storage-candidate.py` prepares the other input the audit reads,
+`build/xnu-prelink/native-apfs-load-positive.{macho,json}`, from this board's own prelink
+output: 119 extents over 30 modules including `com.apple.iokit.IOStorageFamily` and
+`com.apple.filesystems.apfs`, with the per-module `__TEXT_EXEC` digests the audit compares.
+
+### Where the defconfigs stand
+
+`configs/tb9707f_defconfig` is the bring-up target that links today. The storage target moved
+to `configs/tb9707f_storage_defconfig`, which carries the switches, the two remaining inputs
+and the reason for each, so the intent is in the repository rather than in a log.
+## 2026-11-12 (later): the text channel links, and the kernel really does stop in arm_vm_init
+
+### The text channel is now a board artifact
+
+`patches/xnu/tb9707f-boot-progress.patch` forces `XNU_BOOT_PROGRESS` on from
+`osfmk/kern/boot_progress.h`, after the kernel build has already passed
+`-DXNU_BOOT_PROGRESS=0`, and `CONFIG_XNU_EXTRA_LD_ARCHIVES` force-loads
+`build/boot-progress/libBootProgress.a` so the `boot_progress_*` calls resolve. The kernel
+links with 13 `boot_progress` symbols and `video_console.o` references
+`boot_progress_active`, `boot_progress_bind` and `boot_progress_putc`. None of it paints yet,
+because the kernel never reaches `video_console`.
+
+The archive recipe needs `video_console.o.json` from a previous build of the same tree (it
+reuses that recorded command line), and the payload step needs the entry probe's symbol names
+exactly as `llvm-nm` prints them: `_arm_init`, `_PE_create_console`, `_serial_init`,
+`_PE_consistent_debug_inherit`. `arm_init` and `PE_create_console` are refused with
+"No symbol ... in the kernel", and because the payload step still exits successfully the image
+looks fine while carrying an unpatched kernel — a silent result that cost two boot cycles here.
+
+### Where the kernel stops
+
+With the probe actually installed, the four questions and their answers:
+
+| Question (stage-4 reset after call #1 in `_arm_init`) | Device |
+| --- | --- |
+| `_PE_create_console` | did not reset |
+| `_serial_init` | did not reset |
+| `_PE_consistent_debug_inherit` | did not reset |
+
+So the kernel paints the blue and magenta bands — kernel entry with the MMU off, and the point
+just before the MMU is enabled — and then never returns to `_arm_init`. The stop is inside
+`arm_vm_init`.
+
+Two things this corrects in the earlier record: the claimed "reset after `_arm_vm_init`"
+cannot stand, because that probe was installed with a symbol name the tool does not resolve;
+and the stop is not caused by the text channel — an A/B image built from the kernel without
+that patch (`34093aac…`) paints the same two bands and stops in the same place.
+
+A panic screen on the same image draws nothing, so the stop is not a `panic()` that the screen
+can render. The first candidates to test next, in order:
+
+1. `#if !defined(ARM_LARGE_MEMORY)` in `arm_vm_init.c` panics with "Unsupported memory
+   configuration" when `mem_size` exceeds half the kernel VA window; this build passes
+   `LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY` and the board hands over 11 GiB. Defining
+   `ARM_LARGE_MEMORY` from a board patch is the cheap experiment, but check the window size
+   first: `(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS) / 2` may well be larger than 11 GiB.
+2. The physmap window that `arm_vm_init` builds from `args->memSize`/`physBase` against the
+   11 GiB owned range and the 16 MiB video window it also maps.
+3. Bisect inside `arm_vm_init` the same way, one call site per boot.
+
+### The payload probe keys
+
+`[payload]` takes `panic_screen`, `entry_probe_reset_delay`, `entry_probe_reset_after`,
+`entry_probe_reset_in`, `entry_probe_reset_occurrence` and `entry_probe_reset_before`.
+`entry_probe_reset_after` + `entry_probe_reset_in` select the stage-4 stub, and
+`panic_screen` shares the same zero padding, so a run uses one or the other.
+## 2026-11-12 (final): the kernel prints on the panel
+
+The text channel works. Three changes were needed, and each one was invisible until the
+previous one was fixed.
+
+1. **The channel had to be turned on from the board.** `patches/xnu/tb9707f-boot-progress.patch`
+   forces `XNU_BOOT_PROGRESS` in `osfmk/kern/boot_progress.h` (the build passes
+   `-DXNU_BOOT_PROGRESS=0`), and `CONFIG_XNU_EXTRA_LD_ARCHIVES` force-loads
+   `build/boot-progress/libBootProgress.a`.
+2. **Every entry point had to be guarded on `bound`.** `arm_init` calls
+   `boot_progress_stage("arm_vm_init returned")` a few instructions after the MMU is enabled,
+   long before any framebuffer is bound. `boot_progress_stage` and `glyph` wrote through a null
+   base, so the kernel took a data abort there. With that guard the kernel gets past
+   `arm_vm_init`, past `PE_consistent_debug_inherit`, and reaches `serial_init` (all three
+   confirmed with the stage-4 reset stub one call site per boot).
+3. **The bind has to happen before `PE_create_console` and be device-mapped.**
+   `patches/xnu/tb9707f-early-bind.patch` binds the boot-args window right after
+   `arm_vm_init` returns, using `ml_io_map` — the same call pexpert uses for the GIC and the
+   timer. `ml_io_map` returns `vm_offset_t`, not `void *`; the first attempt did not compile
+   and, because the payload and boot-image steps still succeed against the previous kernel, two
+   flashed images looked like "still no text" while carrying code that was never built. A
+   cacheable physmap alias of the same pages is not enough: the writes stay in cache and the
+   display never sees them.
+
+Result on the panel: white text on the splash window, ending at `kprintf initialized`. That is
+the `kprintf` in `arm_init` immediately before `PE_create_console()`, so the kernel now runs
+through `kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF)` and stops inside the video
+console initialization. Next: bisect `PE_create_console` → `PE_initialize_console` →
+`initialize_screen`, then the kernel has its console and `-v` output reaches the panel.
+
+Board state that produced this: `kernel_args = ["-v"]`, no entry probe and no panic screen in
+the payload, kernel sha256 `285cac73c5001999e386de0e03b1a0371907a69fb79d48a849b2e57a6620d9aa` at
+the last successful early-bind build. The working kernel is kept at
+`vm-artifacts/kernel-text-working-20261112.macho` and the image that printed at
+`out/2026-11-12/tb9707f-boot-v2-devbind2-20261112.img`.
+
+### Build traps that cost boot cycles here
+
+| Trap | Effect |
+| --- | --- |
+| The payload step keeps its exit status when `patch-xnu-entry-probe.py` cannot resolve a symbol name | the image ships an unpatched kernel and looks like a result |
+| `./unixnu build kernel ``|| exit`` in a retry loop, kernel fails, payload and bootimg still run | identical symptom: the previous kernel ships |
+| A C compile error inside the kernel build produces no `error:` line in the captured log | the recipe fails silently; compile the object by hand from its `.o.json` to see why |
+| `arm_init.o` left over from an older source | the new code never links; delete the object and its record |

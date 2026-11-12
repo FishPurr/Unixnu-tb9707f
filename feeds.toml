@@ -9,11 +9,14 @@ git = "https://github.com/FFT-infra/UniXNU-sm8250-common"
 # Reviewed commit: "docs: the series row describes the two patches it actually carries".
 commit = "166235ec2480ff0992627b7aafa15c65ce6b4efa"
 
-# Board driver overrides are added here as the later stages start, each pinned to a commit
-# that does not exist upstream. Expected entries, in the order the stages need them:
-#
-#   ShengUfs      an SM8250 UFS fork carrying this board's stream configuration
-#   GopFramebuffer  only if the firmware framebuffer handoff needs a board change
-#
-# Nothing is pinned yet: a fork with no board change in it is not a fork, and pointing a
-# component at upstream is what the catalog already does.
+# The UFS transport, taken from the SM8250 fork that alioth published rather than from the
+# catalog's SM8550 component. The catalog's ShengUfs is scoped to the SM8550 controller; this
+# fork already accepts the "qcom,sm8250-ufshc" identity the shared DTSI publishes, addresses
+# the controller at 0x1d84000 and carries the SM8250 stream and LUN handling. Whether its
+# stream configuration is also right for this board's KLUEG8UHDC-B0E1 part is a measurement,
+# not an assumption: it is the first thing the storage stage has to establish.
+[[source]]
+name = "ShengUfs"
+kind = "driver"
+git = "https://github.com/FFT-infra/NativeUfs-alioth"
+commit = "ab5405905a1892da03a9a53e0fa3dcd255d04055"

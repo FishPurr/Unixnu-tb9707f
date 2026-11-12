@@ -192,7 +192,7 @@ evidence = [
 [[area]]
 id = "storage"
 status = "planned"
-components = []
+components = ["ShengUfs", "VirtioMmioBlock", "RamBlock", "VerifiedRoot", "AppleKeyStoreState"]
 paths = [
   "drivers/**",
   "scripts/*ufs*",
@@ -210,14 +210,23 @@ inputs = [
 ]
 configuration = [
   "[userdata] first_lba, last_lba and lba_bytes are 0x0, 0x0 and 4096.",
-  "CONFIG_XNU_NATIVE_UFS is n in stage 1.",
+  "CONFIG_XNU_NATIVE_UFS is n in configs/tb9707f_defconfig and y in configs/tb9707f_storage_defconfig.",
+  "feeds.toml pins the ShengUfs component to FFT-infra/NativeUfs-alioth at ab5405905a1892da03a9a53e0fa3dcd255d04055, whose SM8250 branch documents stream 0xe0 and 0x4e0 for alioth; the board has not selected either yet.",
+  "scripts/build-verified-root-bundle.py builds the SystemOS owner policy and the verified-root probe archive in build/verified-root-systemos and build/verified-root-xnu.",
+  "scripts/build-storage-candidate.py records the prelink output as build/xnu-prelink/native-apfs-load-positive.{macho,json}, the candidate input of the storage ABI audit.",
 ]
 procedure = [
   "Follow unixnu.com/porting/ufs; add a ShengUfs-kind fork pinned in feeds.toml when the stream configuration is known.",
+  "Storage needs two qualification inputs before it links: build/storage-abi/interface-audit.json from scripts/audit-storage-interface.py, and a binding archive for NativeUfsBlock that resolves its IOBlockStorageDevice and IOMedia imports to original addresses.",
 ]
 findings = [
   "No catalog UFS component covers SM8250 generically: the catalog's ShengUfs is scoped to SM8550 and every SM8250 port carries its own fork with the board's stream configuration.",
   "alioth publishes a complete SM8250 UFS root path including owner-verified root, which is the reference implementation to follow once the controller reads work.",
+  "The verified-root policy input is not device specific: .cache/firmware/target-volumes/044-76034-038.dmg taken from this IPSW is 3303014400 bytes, exactly 806400 blocks of 4096, sha256 b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f, which is the digest scripts/build-verified-root-probe.py records for the SystemOS component. Its APFS volume UUID is 8846FE78-2910-4297-AF97-D59BB6F8FC16.",
+  "signing and verifying that policy needs no macOS: kits/VerifiedRoot/tools/manifest.py signs the block table with an OpenSSL RSA3072 key and kits/VerifiedRoot/src/verified_root.c plus tests/openssl_provider.c build a host library that re-reads every block. Only scripts/build-owner-os-policy.py is macOS-only, because it attaches the image with hdiutil.",
+  "audit-storage-interface.py itself runs on Linux once UNIXNU_SDKROOT points at the tree's fakeroot, dwarfdump resolves to llvm-dwarfdump and -Wno-missing-designated-field-initializers is passed: it then compiles the public Darwin 23 IOBlockStorageDevice, confirms the 0x90 instance size, the 190-slot dispatch table and the 14 pure-virtual traps, and compares them with the original kernelcache extents.",
+  "Its last input is a live snapshot, build/darwinboot-storage-native-metadata/gdb-stop.json, captured with scripts/qemu-entry/gdb-stop.py in the native APFS scenario. QEMU is now available in the VM without root (the qemu-system-arm .deb is unpacked into ~/qemu with its libraries in ~/qemu-libs), but the fixture is not built for this board yet.",
+  "Linking libShengUfs.a without those bindings fails on exactly the original-ABI names: IOMedia::metaClass, IOBlockStorageDevice::getProperty, __ZTV20IOBlockStorageDevice, plus _verified_root_policies and _native_verified_block_root_authorized from the verified block policy.",
 ]
 completion = [
   "Host: register, clock, link and SMMU facts match the board inventory.",
@@ -226,11 +235,19 @@ completion = [
 ]
 limits = [
   "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
+  "The storage transport has never been linked into a kernel for this board, so no UFS register, DMA or command-completion behaviour has been observed here at all.",
 ]
 next_action = [
   "Read the UFS descriptors and the userdata GPT from the tablet, then decide whether alioth's fork can be reused with only a stream-configuration change.",
+  "Capture build/darwinboot-storage-native-metadata/gdb-stop.json with scripts/qemu-entry/gdb-stop.py in the native APFS scenario, using the QEMU now unpacked in ~/qemu.",
+  "With that snapshot, run scripts/audit-storage-interface.py to write build/storage-abi/interface-audit.json, then write scripts/build-ufs-bindings.py modelled on scripts/build-virtio-mmio-bindings.py to bind NativeUfsBlock's unresolved original imports.",
+  "Build configs/tb9707f_storage_defconfig, which links the UFS transport, the owner-verified root and the framebuffer text channel together.",
 ]
-evidence = []
+evidence = [
+  { kind = "host", reference = "docs/build-record.md", result = ".cache/firmware/target-volumes/044-76034-038.dmg is 3303014400 bytes, sha256 b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f, exactly 806400 blocks; the owner policy and libVerifiedRootProbe.a (25862708 bytes) were built from it and every block was re-verified through the kit's C provider.", command = "python3 scripts/build-verified-root-bundle.py", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
+  { kind = "host", reference = "docs/build-record.md", result = "audit-storage-interface.py compiled the public Darwin 23 IOBlockStorageDevice against the recorded IOPlatformExpert command and passed the 0x90 instance size, 190-slot vtable and 14 pure-virtual checks before stopping on the missing live snapshot.", command = "UNIXNU_SDKROOT=$PWD/.cache/fakeroot python3 scripts/audit-storage-interface.py", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
+  { kind = "host", reference = "docs/build-record.md", result = "Linking libShengUfs.a leaves six unresolved original-ABI names: IOMedia::metaClass, IOBlockStorageDevice::getProperty, __ZTV20IOBlockStorageDevice, _verified_root_policies, _verified_root_policy_count and _native_verified_block_root_authorized.", command = "./unixnu build kernel -D <device> with CONFIG_XNU_NATIVE_UFS=y", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
+]
 
 [[area]]
 id = "display"

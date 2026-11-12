@@ -24,7 +24,13 @@ kit = "tb9707f"
 # are added by the later stages in porting.toml, each only once its board inputs exist.
 # ArmDTPlatform and ArmCpu come from the SoC repository's soc.toml as well; listing them
 # here keeps the board's own selection readable and matches every published SM8250 port.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+# ShengUfs is the SM8250 UFS fork pinned in feeds.toml. VirtioMmioBlock is selected for root
+# authentication rather than for its transport -- this board's DTS declares no virtio,mmio node,
+# so it never probes -- and RamBlock publishes the Data volume. AppleKeyStoreState supplies the
+# keybag stand-in the lock screen asks for. Every one of them is documented in porting.toml
+# under the storage area.
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
+           "ShengUfs", "VirtioMmioBlock", "RamBlock", "AppleKeyStoreState"]
 
 [ipsw]
 # The donor image. These values are the ones every published SM8250 port on this OS
@@ -74,11 +80,35 @@ archives = [
   "component:ArmCpu",
   "component:SoftwareAES",
   "build-software-aes-bindings.py",
+  # The verified-root probe archive. Upstream splits this across two steps: a macOS hdiutil pass
+  # that signs a volume policy for the selected IPSW member, and scripts/build-verified-root-probe.py
+  # which cross-builds the archive that carries it. The board recipe does both from the IPSW zip
+  # and the kit's OpenSSL host adapter, because scripts/build-owner-os-policy.py needs hdiutil,
+  # diskutil and /dev/rdiskN, and the probe object needs two diagnoses switched off that this
+  # revision's recorded bsd_init.o command line turns into errors. See its docstring.
+  "build-verified-root-bundle.py",
   "build-libpthread-kernel.py",
   # The board's boot-progress object: with CONFIG_XNU_BOOT_PROGRESS on, the kernel redirects
   # PE_kputc and vcputc to boot_progress_putc once the framebuffer is bound, so every kprintf
   # from that point reaches the panel. scripts/build-boot-progress.py compiles it with the
   # recorded command line of osfmk/DEVELOPMENT/video_console.o so the ABI matches.
+  # Storage. ShengUfs imports the original IOBlockStorageDevice and IOMedia symbols, which the
+  # prelinked IOStorageFamily does not export, so the bindings step after it binds each name to
+  # its original absolute address from the recorded static derivation.
+  # The generic component recipe produces each archive at the path the kernel script links:
+  # build/sheng-ufs/libShengUfs.a, build/virtio-mmio-block/libVirtioMmioBlock.a and
+  # build/ram-block/libRamBlock.a. What it does not do is resolve those archives' imports of the
+  # original IOStorageFamily classes: IOMedia::metaClass, IOBlockStorageDevice::getProperty and
+  # __ZTV20IOBlockStorageDevice stay undefined until a bindings archive maps them to the original
+  # addresses the storage ABI audit records. scripts/build-virtio-mmio-bindings.py is that step for
+  # the VirtIO transport; the same step for NativeUfsBlock is still to write, which is why
+  # configs/tb9707f_defconfig leaves CONFIG_XNU_NATIVE_UFS off.
+  "component:ShengUfs",
+  "component:VirtioMmioBlock",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  # Boot progress comes last: it is the text channel the storage stage needs to be debuggable,
+  # and the kernel script only accepts it once the UFS and owner-root switches are on.
   "build-boot-progress.py",
 ]
 
@@ -171,6 +201,17 @@ title = "Boot"
 # The last two are contiguous, so the handoff gets 0xc0000000 + 0x2c0000000 = 11 GiB, and the
 # 964.5 MiB below it stays with the firmware. See dts/tb9707f.dts.
 dram_size = "0x2c0000000"
+# Entry probe. The panel is the only channel this board has before its own display driver
+# exists, and the kernel cannot draw before its video console does, so scripts/patch-xnu-entry-probe.py
+# reports the early stages as 1/16th bands under DarwinBoot's green bar: blue at the kernel entry
+# with the MMU off, magenta just before the MMU is enabled. --no-reset is implied unless
+# entry_probe_reset_delay is set, which leaves the stage-3 reset stub out and keeps the screen
+# for a photograph. Turn this off when the text channel paints on its own.
+# One run asks one question: the stage-4 stub waits entry_probe_reset_delay seconds after the
+# call to entry_probe_reset_after inside entry_probe_reset_in, then resets. A unit that reboots
+# by itself after that delay reached the call; a unit that stays put did not. The panic screen
+# shares the same zero padding, so only one of the two is selected at a time.
+panic_screen = false
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
 timeout = 3
 # Stage-1 command line: verbose, to the GENI serial console at 0xa90000 that the stock
@@ -185,7 +226,6 @@ timeout = 3
 # (docs/xnu/boot-arguments#apply-arguments).
 kernel_args = [
   "-v",
-  "serial=3",
 ]
 
 # The entry probe answered what it could: green, blue and magenta bands together mean the

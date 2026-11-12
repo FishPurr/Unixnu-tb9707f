@@ -128,6 +128,9 @@ static void glyph(char c)
 	if (c < 32 || c > 126) {
 		return;
 	}
+	if (!bound) {
+		return;
+	}
 	if (cur_x + CELL_W > fb_w) {
 		cur_x = 0;
 		cur_y += LINE_H;
@@ -174,7 +177,19 @@ boot_progress_init(void)
 void
 boot_progress_bind(uintptr_t base, unsigned width, unsigned height, unsigned rowbytes, unsigned depth)
 {
-	if (base == 0 || width == 0 || height == 0 || rowbytes < width * 4u || depth < 32) {
+	/*
+	 * The bind marker. A bound framebuffer that never receives a character would be
+	 * indistinguishable on the panel from a framebuffer that was never bound, and this board
+	 * has no other channel. So the moment vc_set_vinfo hands over a usable window, paint a
+	 * white block at the top left: if the panel shows that block but no text, the console is
+	 * bound and the kernel is simply not talking; if it shows nothing, video_console never
+	 * reached this call and the framebuffer the firmware handed over was not accepted.
+	 *
+	 * The depth check is a sanity check, not a requirement: Mu-Silicium's window is 32 bpp, but
+	 * a 24 bpp report must not throw away a working drawing surface, so both are accepted and
+	 * the pixels are written as 32-bit words either way (the stride is what matters).
+	 */
+	if (base == 0 || width == 0 || height == 0 || rowbytes == 0 || depth < 24) {
 		bound = 0;
 		return;
 	}
@@ -185,6 +200,14 @@ boot_progress_bind(uintptr_t base, unsigned width, unsigned height, unsigned row
 	cur_x   = 0;
 	cur_y   = 0;
 	bound   = 1;
+
+	for (u32 y = 0; y < 24 && y < height; y++) {
+		volatile u32 *p = (volatile u32 *)(void *)(fb_base + (u64)y * fb_rb);
+		for (u32 x = 0; x < 240 && x < width; x++) {
+			p[x] = TEXT_COLOR;
+		}
+	}
+	cur_y = 24;
 }
 
 int
@@ -204,7 +227,14 @@ boot_progress_putc(char c)
 void
 boot_progress_stage(const char *message)
 {
-	if (message == NULL) {
+	/*
+	 * Guarded on bound like every other entry point. arm_init calls this before
+	 * arm_vm_init and again when it returns, which is well before video_console exists:
+	 * without the guard the first call dereferences a null framebuffer base, takes a
+	 * data abort inside arm_init and stops the kernel a few instructions after the MMU
+	 * was enabled -- exactly the "green and magenta bands, nothing else" symptom.
+	 */
+	if (message == NULL || !bound) {
 		return;
 	}
 	glyph('\n');

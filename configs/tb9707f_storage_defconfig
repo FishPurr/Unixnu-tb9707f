@@ -1,0 +1,44 @@
+# Lenovo Legion Y700 (TB-9707F), SM8250-AB, iPadOS 17.7.11 (21H461).
+#
+# The storage target: the UFS transport, the owner-verified root chain and the framebuffer
+# text channel. It is a separate defconfig because it needs two qualification inputs that the
+# bring-up configuration does not:
+#
+#   1. build/storage-abi/interface-audit.json, from scripts/audit-storage-interface.py. The
+#      audit compiles the public Darwin 23 IOBlockStorageDevice and compares its 190 virtual
+#      slots with the original kernelcache; its last input is a live snapshot of the running
+#      kernel's storage metadata (build/darwinboot-storage-native-metadata/gdb-stop.json),
+#      captured with scripts/qemu-entry/gdb-stop.py in the native APFS scenario. This
+#      environment has no qemu-system-aarch64, and the build host has no sudo, so that
+#      snapshot is the first thing to produce.
+#   2. A binding archive for NativeUfsBlock. ShengUfs imports IOBlockStorageDevice and IOMedia
+#      members that the prelinked kernel does not export, so scripts/build-ufs-bindings.py has
+#      to bind each unresolved name to the original address recorded by the audit, the way
+#      scripts/build-virtio-mmio-bindings.py does for the VirtIO transport.
+#
+# Everything else on this list already builds: the SystemOS owner policy and the
+# verified-root probe archive come from scripts/build-verified-root-bundle.py.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_SOURCE_MOCKFS=n
+# The prelinked provider, not the source one: the owner crypto probe and NativeAES both
+# require it, and in this mode the recipe only omits the source-provider entry in
+# prng_random.o so the original OSKext provider initialises normally.
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_NATIVE_PAN=n
+CONFIG_XNU_NATIVE_AES=y
+CONFIG_XNU_NATIVE_UFS=y
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_VERIFIED_ROOT_PROBE=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_NATIVE_VIRTIO_BLOCK=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_BOOT_PROGRESS=y

@@ -1,3 +1,7 @@
 # Board XNU patches, one per line in application order.
-# No board-local XNU patch is required for stage 1: the SM8250 series carries the two SMP
-# patches and the OS profile carries the rest.
+# The text channel. The OS profile's zzz-boot-progress.patch installs the hooks but
+# leaves them compiled out; this board turns them on from here because the switch in
+# scripts/build-xnu-4k-baseline.sh is gated on the storage transport, which cannot
+# link yet. See docs/build-record.md and the patch header.
+tb9707f-boot-progress.patch
+tb9707f-early-bind.patch

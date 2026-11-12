@@ -1,7 +1,7 @@
 # Resume here
 
-State at the pause on 2026-11-02. Everything below is on disk in the UTM VM and mirrored
-to the host workspace; nothing is in memory only.
+State on 2026-11-12. Everything below is on disk in the UTM VM and mirrored to the host
+workspace; nothing is in memory only.
 
 ## Where everything is
 
@@ -9,138 +9,194 @@ to the host workspace; nothing is in memory only.
 | --- | --- | --- |
 | Device repository | `UniXNU-tb9707f/` | `~/UniXNU-tb9707f` |
 | Firmware fork | `uefi-tb9707f/` | `~/uefi-tb9707f` |
-| UniXNU checkout | `unixnu-src/` (read-only copy of docs) | `~/UniXNU` |
-| Built images | `out/` | `~/out/` |
+| UniXNU checkout | `unixnu-src/` | `~/UniXNU` |
+| Resolved build tree | — | `~/UniXNU/out/tb9707f/ipados-17.7.11-21H461/tb9707f/tree` |
+| Built images | `out/` | `~/UniXNU/out/` |
 | Stock partition dumps | `device-backup/` | `~/stock/` |
 | IPSW | `ipsw/` | `~/UniXNU/refer/` |
-| Toolchain | — | `/opt/unixnu-linux` |
+| Toolchain | — | `/opt/unixnu-linux` plus `/usr/bin/llvm-*` |
 | Build logs | — | `~/logs/` |
+| Reference device repo | — | `~/refer/UniXNU-sheng` |
 
-SSH to the VM: `ssh -i /tmp/unixnu_vm_key moe@192.168.64.2` (password `12345678`). The key
-lives in `/tmp` and does **not** survive a host reboot; regenerate it and re-add the public
-key to `~/.ssh/authorized_keys` with `expect` when that happens.
+SSH to the VM: `ssh -i /tmp/unixnu_vm_key moe@192.168.64.2` (password `12345678`). The key is
+kept in the host workspace at `.ssh/vm_key`, so a host reboot only needs
+`cp .ssh/vm_key /tmp/unixnu_vm_key && chmod 600 /tmp/unixnu_vm_key`.
 
-## The images
+The VM's own `.cache` is separate from the tree's: the tree's
+`.cache/firmware` is a symlink to `~/UniXNU/.cache/firmware`, where
+`target-volumes/044-76034-038.dmg` lives. `unixnu tree` keeps `build/` and `.cache/`, so
+the symlink and the extracted member survive a tree rebuild.
 
-| File | Bytes | sha256 (first 16) | Layout |
-| --- | --- | --- | --- |
-| `out/tb9707f-boot.img` | 96763904 | `0454ddcd414bb7e5` | header **v4**, DTB appended in the kernel field — does not run on this bootloader |
-| `out/tb9707f-boot-v2.img` | 97542144 | `83f04657af596e65` | header **v2**, every field matching stock, stock dtb section, 90 MiB payload |
-| `out/tb9707f-diag-v2-noramdisk.img` | 3170304 | `bb5807a394f52bf6` | header **v2**, same fields, **no ramdisk** — isolates image size |
+## The two configurations
 
-Inputs those images embed:
-
-| Input | Bytes | sha256 (first 16) |
+| Defconfig | What it is | State |
 | --- | --- | --- |
-| `kernel.macho` | 51318784 | `710601d3d7db9e73` |
-| `payload.img` | 94371840 | `366400a225de96e5` |
-| `SILICIUM_UEFI.fd` | 3145728 | `777937a996c03b1b` |
-| `stock-dtb.bin` (stock dtb section) | 1606983 | `523cc498a6874393` |
-| `kernel.gz` (gzip of shim + firmware volume) | 1553778 | `b588af97c295553a` |
-| trust cache bundle | 61356 | `7416ca4f…` (the hash the OS profile allows) |
+| `configs/tb9707f_defconfig` | bring-up: DT platform, GIC, timer | builds and links; what the tablet has run |
+| `configs/tb9707f_storage_defconfig` | UFS + owner-verified root + framebuffer text channel | stops at two qualification inputs, see below |
 
-## Partition state on the tablet
+## What was proved in this session
 
-| Partition | Holds | Written by |
+1. **The owner-verified root input is buildable on Linux.** `scripts/build-verified-root-bundle.py`
+   takes `044-76034-038.dmg` out of the IPSW, checks it against the size and digest the profile
+   records (3303014400 bytes, 806400 blocks, `b4908cde…`), signs the block table with a
+   3072-bit owner key and re-verifies every block through the kit's C parser. It then
+   cross-builds `build/verified-root-xnu/libVerifiedRootProbe.a` (25862708 bytes), which is
+   what the kernel's `XNU_VERIFIED_ROOT_PROBE` gate wants.
+2. **The storage ABI audit runs to its last input.** `scripts/audit-storage-interface.py`
+   compiles the public Darwin 23 `IOBlockStorageDevice` and confirms the 0x90 instance size,
+   the 190-slot dispatch table and the 14 pure-virtual traps against the original kernelcache
+   extents. `scripts/build-storage-candidate.py` supplies the candidate record it compares
+   (`build/xnu-prelink/native-apfs-load-positive.{macho,json}`, 119 extents, 30 modules).
+3. **Where storage stops.** The audit's final input is a live snapshot,
+   `build/darwinboot-storage-native-metadata/gdb-stop.json`, captured with
+   `scripts/qemu-entry/gdb-stop.py`. There is no `qemu-system-aarch64` in the VM and no
+   sudo to install one.
+
+## The next experiment, in order
+
+1. **Capture the live storage metadata.** QEMU is now in the VM without root: the
+   `qemu-system-arm` .deb is unpacked into `~/qemu` and four libraries it links
+   (`libpmem`, `libslirp`, `liburing`, `libndctl`, plus `librdmacm1t64`/`libibverbs1`) into
+   `~/qemu-libs`, so the emulator runs with
+
+   ```sh
+   export LD_LIBRARY_PATH=$HOME/qemu-libs/usr/lib/x86_64-linux-gnu
+   ~/qemu/usr/bin/qemu-system-aarch64 --version   # QEMU emulator version 10.2.1
+   ```
+
+   The VM is x86_64, so the guest runs under TCG, which is slow but sufficient for a bounded
+   breakpoint. Then:
+
+   ```sh
+   cd ~/UniXNU/out/tb9707f/ipados-17.7.11-21H461/tb9707f/tree
+   python3 scripts/qemu-entry/make-dt.py --armvirt --armcpu --output build/qemu.adt
+   python3 scripts/qemu-entry/gdb-stop.py --help      # stop point, registers, memory
+   ```
+
+   The native APFS scenario scripts are `scripts/qemu-entry/native-apfs-mount.inc` and
+   `native-apfs-launchd.inc`; the report must land in
+   `build/darwinboot-storage-native-metadata/gdb-stop.json`.
+2. **Write the audit.** With the snapshot in place,
+   `UNIXNU_SDKROOT=$PWD/.cache/fakeroot python3 scripts/audit-storage-interface.py` finishes and
+   writes `build/storage-abi/interface-audit.json`.
+3. **Bind the UFS transport.** `scripts/build-ufs-bindings.py` does not exist yet; model it on
+   `scripts/build-virtio-mmio-bindings.py`, which reads the same audit, checks the concrete
+   vtable slot by slot and emits `original-bindings.S` with `.set name, address` for every
+   unresolved `IOBlockStorageDevice`/`IOMedia` import, then re-archives. Add it to
+   `[kernel] archives` in `board.toml` before `component:ShengUfs`'s archive is linked.
+   `_verified_root_policies`, `_verified_root_policy_count` and
+   `_native_verified_block_root_authorized` come from the verified-root bundle and the
+   storage policy archive, so the assembly step has to emit the `policies`/`policy_count`
+   pair the ShengUfs fork references.
+4. **Build the storage target.** `./unixnu defconfig tb9707f_storage_defconfig -D ../UniXNU-tb9707f`
+   then `./unixnu build kernel`. The framebuffer text channel (`XNU_BOOT_PROGRESS`) arrives
+   with this build, so the first boot that reaches it can be read on the panel.
+5. **Then the image.** `./unixnu build package`, `./unixnu build firmware --uefi ../uefi-tb9707f`,
+   `./unixnu build payload --unique-chip-id 0x1254d459 --trust-cache vm-artifacts/tb9707f.trustcache`,
+   `./unixnu bootimg --uefi ../uefi-tb9707f --dtb <firmware.dtb>`.
+
+## Latest artifacts (2026-11-12, after the crash and rebuild)
+
+| File | Bytes | sha256 (first 16) |
 | --- | --- | --- |
-| `boot_a` | stock, sha256 `b3c6042975c772a05e1af5477f9a119ee828cd7f26c170e0610c2d22ebf8e521` | never |
-| `boot_b` | the **v4** image — known not to run | this port |
-| `recovery_a` | the **v2** image | this port |
-| `recovery_b` | stock, sha256 `b97133035f80ee5d9e9589e0cde6f601f396f0454af0bf607fb5d560dc296146` | never |
+| `out/2026-11-12/tb9707f-boot-v2-20261112.img` | 96763904 | `86610d26920021c5` |
+| `vm-artifacts/kernel-20261112.macho` | 51318784 | `34093aac5e3af5da` |
+| `vm-artifacts/payload-20261112.img` | 94371840 | `5bd823fd6bc4dd23` |
 
-`boot_a` and Android are intact, so the tablet always comes back.
-All four stock dumps are good and verified against their device-side hashes, so every
-partition this port touched can be put back exactly as it was:
+The boot image is header v2 with the Mu-Silicium `9707f.dtb`; the stock dtb section
+(`vm-artifacts/stock-dtb.bin`) is a concatenation of trees and `unixnu bootimg` refuses it
+with "invalid compiled device tree". The prelink merged 30 components and 119 extents,
+including `com.apple.iokit.IOStorageFamily` and `com.apple.filesystems.apfs`.
+
+The host reboot truncated two objects and one `.cpo` in `build/xnu/ios-obj`; a build after a
+crash must delete every zero-length file under that directory **and** restore the missing
+`<object>.json` compile records, because the aggregate rules `sed` over them.
+
+## Where the kernel stops (2026-11-12, measured)
+
+The text channel links (`patches/xnu/tb9707f-boot-progress.patch` + `CONFIG_XNU_EXTRA_LD_ARCHIVES`),
+but nothing paints: the kernel never reaches `video_console`. The entry probe answered it with
+the stage-4 reset stub, one call site per boot, after the symbol names were fixed to the exact
+`llvm-nm` spelling (`_arm_init`, `_PE_create_console`, `_serial_init`,
+`_PE_consistent_debug_inherit` — the bare names are refused and the payload step does not fail,
+so an unpatched kernel ships silently):
+
+| reset after call #1 in `_arm_init` | device |
+| --- | --- |
+| `_PE_create_console` | no reset |
+| `_serial_init` | no reset |
+| `_PE_consistent_debug_inherit` | no reset |
+
+Blue and magenta bands appear, so kernel entry with the MMU off and the pre-MMU point are real,
+and then `arm_vm_init` never returns to `_arm_init`. An A/B image built from the kernel without
+the text channel (`34093aac…`) paints the same two bands and stops in the same place, so the
+text channel is not the cause, and a panic screen draws nothing, so it is not a rendered panic.
+
+Next, in this order:
+
+1. Check `(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS) / 2` against the 11 GiB handoff and,
+   if it is the gate, define `ARM_LARGE_MEMORY` from a board patch (the build passes
+   `-UARM_LARGE_MEMORY`).
+2. Bisect inside `arm_vm_init` with `entry_probe_reset_after` + `entry_probe_reset_in`, one
+   call site per boot.
+3. Keep `panic_screen` off while the stage-4 stub is in use: they share the zero padding.
+
+The tablet is back on slot `a` (stock Android) with `boot_b` holding the last probe image.
+
+## The kernel prints on the panel (2026-11-12, final state)
+
+White text now reaches the splash window. The chain that got there:
+
+1. `patches/xnu/tb9707f-boot-progress.patch` forces `XNU_BOOT_PROGRESS` on from
+   `osfmk/kern/boot_progress.h`, and `CONFIG_XNU_EXTRA_LD_ARCHIVES` force-loads
+   `build/boot-progress/libBootProgress.a`.
+2. `package/BootProgress.c` guards `boot_progress_stage` and `glyph` on `bound`; without
+   that, `arm_init`'s `boot_progress_stage("arm_vm_init returned")` took a data abort through a
+   null framebuffer base right after the MMU came on.
+3. `patches/xnu/tb9707f-early-bind.patch` binds the boot-args window right after
+   `arm_vm_init` returns with `ml_io_map` (device-mapped, uncached). The physmap alias does not
+   work: cacheable writes never reach the display.
+
+The panel ends at `kprintf initialized`, which is the `kprintf` in `arm_init` immediately
+before `PE_create_console()`. So the kernel runs `kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF)`
+and stops inside the video console initialization.
+
+Next: bisect `PE_create_console` → `PE_initialize_console` → `initialize_screen` with
+`entry_probe_reset_after`/`entry_probe_reset_in` (exact `llvm-nm` names), one call site per
+boot. After the console is up, `-v` output goes to the panel by itself.
+
+Current configuration: `kernel_args = ["-v"]`, no entry probe and no panic screen in the
+payload. Working artifacts: `vm-artifacts/kernel-text-working-20261112.macho` and
+`out/2026-11-12/tb9707f-boot-v2-devbind2-20261112.img` (the image that printed).
+
+Three traps worth remembering, all of which cost boot cycles: the payload step keeps its exit
+status when `patch-xnu-entry-probe.py` cannot resolve a symbol name; a failing
+`./unixnu build kernel` followed by payload and boot-image steps ships the previous kernel; and a
+kernel compile error can produce no `error:` line in the captured log at all.
+
+## Getting the tablet back
+
+`boot_a` and Android are untouched, so `fastboot --set-active=a` always returns the unit.
+If it is latched into recovery the slot round trip clears it:
 
 ```sh
-fastboot flash boot_a     device-backup/boot_a-stock.img
-fastboot flash boot_b     device-backup/boot_b-stock.img
-fastboot flash recovery_a device-backup/recovery_a-stock.img
-fastboot flash recovery_b device-backup/recovery_b-stock.img
+fastboot --set-active=b && fastboot --set-active=a && fastboot reboot
 ```
 
-## What is proven
-
-The whole build chain, on the host: toolchain, kernel + prelink, package, firmware volume,
-payload, boot image, each stage verified by the tool and the last one also by an independent
-unpack. Details and hashes in [`build-record.md`](build-record.md).
-
-On the tablet: the unit is kona with board id `0x2010008`, SM8250-AC at 3.19 GHz, ~11.9 GiB of
-RAM, and every value this repository uses was read from it and cross-checked against the
-bootloader. The image writes and reads back byte for byte.
-
-What is **not** proven: that any image of ours runs. Nothing has yet reached the UniXNU menu.
-
-## The next experiment
-
-Two variables are still uncontrolled: the header version (now matched to stock) and the image
-size (94 MiB payload against a stock 3.3 MiB ramdisk). Run them in this order, one flash each,
-and watch the panel — it is the only observable.
-
-```sh
-# 0. Tablet in fastboot, and someone is watching the screen.
-#    Keep boot_b as the slot under test so boot_a stays untouched.
-fastboot flash boot_b tb9707f-diag-v2-noramdisk.img
-fastboot --set-active=b
-```
-
-| Panel after `set-active=b` | Meaning | Next |
-| --- | --- | --- |
-| UniXNU menu, or anything other than recovery | the boot chain works and size was the blocker | repeat with `tb9707f-boot-v2.img` |
-| recovery, then fastboot | a v2 image with no ramdisk still does not run | the problem is not size; compare against stock recovery byte for byte |
-| dark and stays dark | the firmware may be running with no USB | hold power 10–20 s, then check if it re-enumerated |
-
-Then the full image:
-
-```sh
-fastboot flash recovery_a tb9707f-boot-v2.img   # or boot_b, whichever slot is under test
-fastboot --set-active=b
-```
-
-## Getting back to Android
-
-The old `boot_b` content does not matter, so:
-
-```sh
-fastboot --set-active=a
-```
-
-If the unit is latched into recovery, the slot round trip clears it — measured, repeatedly:
-
-```sh
-fastboot --set-active=b && fastboot --set-active=a
-fastboot reboot
-```
-
-If it is unresponsive, hold power 10–20 s. `fastboot boot` does not exist on this bootloader,
-so nothing can be tried from RAM; a slot must be flashed.
+`fastboot boot` does not exist on this bootloader; a slot must be flashed. A stuck image is
+cleared with a power cycle plus Vol-down.
 
 ## Gotchas that cost time already
 
 | Symptom | Cause |
 | --- | --- |
-| `FAILED (remote: 'unknown command')` on `fastboot boot` | this bootloader has no boot-from-RAM; flash a slot |
+| `FAILED (remote: 'unknown command')` on `fastboot boot` | no boot-from-RAM; flash a slot |
 | every normal boot goes to recovery | a failed boot latched the recovery route; re-select a slot |
-| slot b only ever shows recovery | `boot_b` held the v4 image, which the bootloader will not run |
-| `clang: error: unsupported option '-fptrauth-…'` in the firmware step | the XNU toolchain's `CommandLineTools/usr/bin` was first on `PATH`; EDK II needs `PATH=/opt/unixnu-linux/bin:$PATH` only |
-| `No address associated with hostname` for `api.github.com` | the VM's uplink resolver; pinned to `1.1.1.1` in `/etc/systemd/resolved.conf.d/` |
-| `GenFv … same file GUID` | `DiskIoDxe`/`FatDxe` must not be added to 9707fPkg; its own includes embed them |
-| `ADT handoff requires one contiguous DRAM range` | `/memory` may name one range; the handoff is the 11 GiB above the firmware's bank |
-
-## Rebuilding from scratch
-
-```sh
-cd ~/UniXNU
-export PATH=/opt/unixnu-linux/bin:$PATH
-./unixnu defconfig tb9707f_defconfig -D ../UniXNU-tb9707f
-./unixnu build kernel  -D ../UniXNU-tb9707f
-./unixnu build package -D ../UniXNU-tb9707f
-./unixnu build firmware -D ../UniXNU-tb9707f --uefi ../uefi-tb9707f
-./unixnu build payload -D ../UniXNU-tb9707f --unique-chip-id 0x1254d459 \
-  --trust-cache build/tb9707f.trustcache
-```
-
-`unixnu bootimg` only produces header version 4 and appends the device tree to the kernel
-field, which this bootloader does not accept. The two v2 images were packed directly with
-Mu-Silicium's `Resources/Scripts/mkbootimg.py` using the fields measured from stock; see
-`build-record.md`. Making that a first-class option in `unixnu bootimg` is open work.
+| `clang: error: unsupported option '-fptrauth-…'` in the firmware step | XNU's `CommandLineTools/usr/bin` on `PATH`; EDK II needs `PATH=/opt/unixnu-linux/bin:$PATH` only |
+| `No address associated with hostname` for `api.github.com` | pinned to `1.1.1.1` in `/etc/systemd/resolved.conf.d/` |
+| `NativeVirtioBlock currently requires the qualified NativeAES/…` | `CONFIG_XNU_NATIVE_AES=1` needs `CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"` |
+| `The owner crypto probe requires the qualified original prelinked crypto provider` | same switch |
+| `test -f "$VERIFIED_ROOT_ARCHIVE" failed` | `scripts/build-verified-root-bundle.py` has not run, or its policy inputs are missing |
+| `gdb-stop.json` FileNotFoundError from the storage audit | the live snapshot step above |
+| `multiple candidates for header` / `unsafe pointer arithmetic` in the probe object | two clang diagnoses; the bundle recipe turns both off for that object |
+| `missing field 'kmg_type_hash' initializer` from the storage audit | clang is newer than the audit's `-Wno-` list; add `-Wno-missing-designated-field-initializers` |

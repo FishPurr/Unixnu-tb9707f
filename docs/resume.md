@@ -214,6 +214,38 @@ boots **this kernel** under AAVMF: EFI/BOOT/BOOTAA64.EFI, the kernel image, a QE
 `unixnu.toml` entry, plus whatever loader path UniXNU uses for a kernel entry. That staging is
 the remaining work before the audit can run.
 
+## State at the end of 2026-11-14
+
+The tree was left mid-repair. What happened and what to do first tomorrow:
+
+1. A VM crash truncated files in `tree/build`; cleaning zero-length files is correct, but the
+   follow-up "recreate the missing `<object>.json` records" step must not touch the whole tree —
+   it created 2117 empty recipes, which then broke the archive steps. Those empty files are gone.
+2. `./unixnu clean` + `defconfig` + `fetch` leaves the **corecrypto include tree incomplete**: the
+   kernel build stops in `build/corecrypto-14.py` with
+   `fatal error: 'corecrypto/ccrng.h' or 'corecrypto/cc_impl.h' file not found`. That script
+   generates `build/corecrypto-2023/include`; the regeneration needs its input feed
+   (`out/feeds/corecrypto-2023-*`) and its own header step, so inspect `build-corecrypto-14.py`
+   before the next full build.
+3. `scripts/build-verified-root-bundle.py` now builds its host library with `/usr/bin/cc`: `PATH`
+   carries the iOS toolchain first, and that clang cannot see this system's libc headers.
+4. The bundle script and the UFS bindings both read recorded compile recipes
+   (`bd_init.o.json`, `IOPlatformExpert.cpo.json`). In a clean tree those do not exist until the
+   kernel has compiled once, so a first build fails there and the retry loop's second attempt
+   succeeds — that is expected, not damage.
+
+Recommended restart:
+
+```sh
+cd ~/UniXNU
+export PATH=/opt/unixnu-linux/bin:$PATH
+./unixnu clean -D ../UniXNU-tb9707f
+./unixnu defconfig tb9707f_defconfig -D ../UniXNU-tb9707f
+./unixnu fetch -D ../UniXNU-tb9707f
+./unixnu tree -D ../UniXNU-tb9707f
+./unixnu build kernel -D ../UniXNU-tb9707f      # expect a first-pass failure, then rerun
+```
+
 ## Continue here (2026-11-14 night)
 
 A kernel build was left running in the VM (`~/logs/dev-single4.log`); it adds the

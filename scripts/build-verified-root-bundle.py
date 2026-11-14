@@ -110,7 +110,9 @@ def host_library():
     library = HOST / 'verified-root.so'
     sources = [KIT / 'include', KIT / 'src/verified_root.c', KIT / 'tests/openssl_provider.c']
     if not library.exists():
-        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-fPIC', '-shared',
+        # The host library must be built by the host compiler: PATH carries the iOS toolchain,
+        # whose clang cannot see this system's libc headers.
+        subprocess.run(['/usr/bin/cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-fPIC', '-shared',
                         '-I', str(sources[0]), str(sources[1]), str(sources[2]),
                         '-lcrypto', '-o', str(library)], check=True)
     return library

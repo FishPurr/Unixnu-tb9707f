@@ -368,3 +368,115 @@ Working artifacts for this state:
 `vm-artifacts/kernel-prelinked-20261112.macho`,
 `out/2026-11-12/tb9707f-boot-v2-prelinked-20261112.img`. The kernel now prints; every line below
 `bsd_init: calling setconf` in a later image is progress, not a new fault.
+## 2026-11-12 (cont.): the storage ABI audit's addresses, and two dead ends on the way to them
+
+The audit needs a live observation of the block-storage metaclass and the translation registers.
+Two routes were tried; both are recorded here so the next session does not repeat them.
+
+### What did work
+
+`scripts/audit-storage-addresses.py` is a copy of `scripts/audit-storage-interface.py` with one
+added flag, `--emit-addresses PATH`, that stops before reading the live snapshot and writes the
+addresses the audit would read. Run from the resolved tree with `UNIXNU_SDKROOT=$PWD/.cache/fakeroot`,
+`dwarfdump` resolving to `llvm-dwarfdump` and `-Wno-missing-designated-field-initializers` added
+to its reference compile, it prints, for the candidate built from this kernel:
+
+```text
+meta         0xfffffff006add1d0    IOBlockStorageDevice::gMetaClass
+service_meta 0xfffffff007ac94f8    IOService::gMetaClass
+vtable       0xfffffff005cb44c0    190 slots, 176 matched
+```
+
+`meta` and `vtable` were identical across four separate kernel builds; `service_meta` moved once
+when IOService's placement changed. The audit's own checks (0x90 class size, 190 slots, 176
+kernel bindings, 14 pure-virtual traps) all pass; only the live snapshot is missing.
+
+`scripts/build-storage-candidate.py` remains the way to freeze a candidate from a kernel:
+`python3 scripts/build-storage-candidate.py <out>/<device>/<profile>/<config>/kernel`.
+
+### Dead end 1: the probe in arm_init
+
+Binding the window happens right after `arm_vm_init`, but the IOStorageFamily `__DATA_CONST`
+extent is **not mapped yet** at that point: reading it faulted in `vm_fault_internal` and the
+recursive fault panicked with "Invalid kernel stack pointer". Moving the same probe after
+`PE_init_iokit` in `kernel_bootstrap_thread` is where it has to live.
+
+### Dead end 2: PE_parse_boot_argn does not parse hex
+
+Passing the addresses as `tbvmeta=fffffff006add1d0` yielded `0x006666600613730` and a data
+abort on the resulting pointer: `PE_parse_boot_argn` turned `fffffff0` into `0x066666`. Passing
+32-bit halves produced the same class of garbage. The addresses have to be written into the
+source, not the command line.
+
+### QEMU route, as far as it got
+
+The AAVMF path needs no root to prepare: `qemu-system-aarch64` 10.2.1, `QEMU_EFI.fd`/`AAVMF_*_*.fd`
+from the `qemu-efi-aarch64` deb and the three missing libraries are unpacked under `~/`. A staged
+ESP exists at `~/qemu-esp` (UniXNU.efi, DarwinBoot.efi from the firmware build, the kernel, a
+`make-dt.py --armvirt --armcpu` device tree and a `unixnu.toml` with a `type = "xnu"` entry).
+
+Two QEMU details cost time and are worth keeping: `-nic none` is required (QEMU's default NIC
+pulls the missing `efi-virtio.rom`), and the AAVMF pair must be the 64 MiB
+`AAVMF_CODE.no-secboot.fd` plus a 64 MiB vars copy — the 2 MiB `QEMU_EFI.fd` does not fit the
+`virt` flash slots. With that the firmware prints its banner and then goes silent for many
+minutes under TCG, so the next question is whether BDS ever reaches the ESP and whether the
+shell `startup.nsh` (`load DarwinBoot.efi` then `UniXNU.efi`) runs at all.
+
+`type = "xnu"` entries need `gUniXNULoaderProtocolGuid` from DarwinBoot, and UniXNU says so
+explicitly: "xnu: no loader protocol installed; UniXNU does not provide one".
+## 2026-11-14: the storage ABI audit passes on hardware
+
+The audit needed one live observation of the original block-storage metaclass plus the
+translation registers. This board has no debugger, so the values came from the kernel's own text
+channel and were typed back; the audit ran on them and passed every check:
+
+```text
+PASS: 190 ordinary iOS storage slots; 176 kernel bindings (162 inherited + 14 pure virtual)
+Live original block/service sizes 0x90/0x88 and native 4K.
+```
+
+Panel values, read immediately before `bsd_init` calls `setconf()`:
+
+| Field | Value |
+| --- | --- |
+| meta | `0xfffffff006add1d0` |
+| svc (IOService metaclass) | `0xfffffff007ac94f8` |
+| superclass link at meta+16 | `0xfffffff007ac94f8` |
+| class size at meta+32 | `0x90` |
+| class size at svc+32 | `0x88` |
+| TCR_EL1 | `0x22a51a251a` (TG0 and TG1 both 4 KiB) |
+| SCTLR_EL1 | `0x03454593d` (MMU on) |
+| TTBR0_EL1 / TTBR1_EL1 | `0xc40b4000` / `0xc40b5000` |
+
+### What the probe had to learn
+
+**The metaclass is only constructed when the prelinked kext starts.** At `PE_init_iokit` the same
+addresses read `link = 0`, `classSize = 0` — and so does the candidate image itself, whose
+`__DATA_CONST` holds the pre-construction blob. The probe has to run after IOKit has started
+services, which is why it sits between `kernel_bootstrap_thread`'s `PE_init_iokit` and
+`bsd_init`'s `setconf()`, and the candidate image cannot fill those fields by itself.
+
+**The console has to be frozen after the dump.** `package/BootProgress.c` now has
+`boot_progress_freeze()`; without it the `bsd_init` lines that follow rewrapped the panel and
+erased the values that had just been printed.
+
+**Addresses in the source, not on the command line.** `PE_parse_boot_argn` does not parse hex —
+it turned `fffffff0` into `0x666666` and the resulting dereference faulted.
+
+### The three scripts this produced
+
+| Script | Function |
+| --- | --- |
+| `scripts/audit-storage-addresses.py` | the storage audit with `--emit-addresses`: prints `meta`, `service_meta`, `vtable` for a candidate |
+| `scripts/write-live-snapshot.py` | builds `build/darwinboot-storage-native-metadata/gdb-stop.json` from the panel values plus the candidate, and records which field came from where |
+| `scripts/emit-metaclass-offsets.py` | derives `compiled_metaclass_offsets` from `OSMetaClass.cpo` DWARF, the one key the storage audit reads out of the AES record |
+
+`build/storage-abi/interface-audit.json` is written for candidate `30f63177…`: 190 slots, 176
+bindings, 14 pure-virtual traps, `live_native_4k = true`, live instance sizes
+`0x90`/`0x88`.
+
+**Next**: the bindings archive for `NativeUfsBlock`, modelled on
+`scripts/build-virtio-mmio-bindings.py`, which reads this audit and resolves the driver's
+unresolved `IOBlockStorageDevice`/`IOMedia` imports to the recorded original addresses. That is
+what has been keeping `libShengUfs.a` from linking, and therefore
+`configs/tb9707f_storage_defconfig` from building.

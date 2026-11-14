@@ -107,6 +107,8 @@ static void clear(void)
 	}
 }
 
+static int frozen;
+
 static void glyph(char c)
 {
 	u64 bitmap;
@@ -128,7 +130,7 @@ static void glyph(char c)
 	if (c < 32 || c > 126) {
 		return;
 	}
-	if (!bound) {
+	if (!bound || frozen) {
 		return;
 	}
 	if (cur_x + CELL_W > fb_w) {
@@ -163,6 +165,17 @@ static void glyph(char c)
 		}
 	}
 	cur_x += CELL_W;
+}
+
+/*
+ * Stop drawing. The panel is the only channel and later kernel output rewraps over the lines
+ * a diagnostic just printed, so a probe that must stay readable freezes the console once its
+ * output is written.
+ */
+void
+boot_progress_freeze(void)
+{
+	frozen = 1;
 }
 
 void

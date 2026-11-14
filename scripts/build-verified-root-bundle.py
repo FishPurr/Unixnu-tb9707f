@@ -218,6 +218,14 @@ def build_probe(policy):
         '.globl _verified_root_samples',
         '_verified_root_samples:',
         '.incbin "' + str(samples) + '"',
+        '.balign 8',
+        '// The block transports reference the bundle form: a table of policy envelopes.',
+        '.globl _verified_root_policies, _verified_root_policy_count',
+        '_verified_root_policies:',
+        '.quad _verified_root_manifest, ' + str(manifest.stat().st_size),
+        '_verified_root_policy_count:',
+        '.quad 1',
+        '.balign 8',
         '']))
     files = [KIT / 'src/verified_root.c', KIT / 'adapters/xnu_crypto.c',
              ROOT / 'scripts/qemu-entry/verified-root-probe.c']

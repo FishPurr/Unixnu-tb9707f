@@ -34,7 +34,9 @@ CONFIG_XNU_NATIVE_AES=n
 # The UFS transport is not linked here: ShengUfs imports IOBlockStorageDevice and IOMedia
 # members that only the original-address bindings resolve, and those need the storage ABI
 # audit. See configs/tb9707f_storage_defconfig.
-CONFIG_XNU_NATIVE_UFS=n
+CONFIG_XNU_NATIVE_UFS=y
+# The UFS transport, bound to the original storage classes by scripts/build-ufs-bindings.py.
+# The owner-root audit stays off, so this build does not need the transport's authorization glue.
 CONFIG_XNU_NATIVE_ADRENO=n
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n

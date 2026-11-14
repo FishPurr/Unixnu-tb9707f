@@ -1,12 +1,10 @@
 From tb9707f-trace-startup
-Subject: [PATCH 3/3] kern: trace the bootstrap phases and dump the storage probe
+Subject: [PATCH 3/3] kern: print a done marker before each later bootstrap phase
 
-Done markers before each later bootstrap phase turn the panel into a checklist: a marker means
-the previous phase returned. The storage probe prints the two metaclass words and the four
-translation registers the original storage ABI audit reads. It runs just before setconf(),
-because the IOStorageFamily metaclass is only constructed when the prelinked kext starts; at
-PE_init_iokit the superclass link and class size are still zero. The console freezes after the
-dump so later output does not overwrite it.
+kernel_bootstrap_thread reports each phase before it starts it, so a boot that stops inside a
+phase leaves the panel on that phase's name. These markers print just before the *next* phase
+is announced, so a marker means the previous phase returned: the last marker is the phase that
+completed and the phase that stops is the one named after it.
 
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
@@ -30,37 +28,3 @@ dump so later output does not overwrite it.
 +	boot_progress_stage("tb9707f: clock service done");
  
  	phys_carveout_init();
---- a/bsd/kern/bsd_init.c
-+++ b/bsd/kern/bsd_init.c
-@@ -884,2 +884,31 @@
- 		bsd_init_kprintf("calling setconf\n");
-+		/*
-+		 * The original storage ABI audit reads two metaclass words from a live kernel and the
-+		 * translation registers. The IOStorageFamily metaclass is only constructed when the
-+		 * prelinked kext is started, so this has to run after IOKit has started services --
-+		 * at PE_init_iokit the superclass link and the class size are still zero.
-+		 *
-+		 * The addresses are the ones scripts/audit-storage-addresses.py prints for the
-+		 * candidate this kernel is prelinked as (stable across rebuilds). They are written
-+		 * here rather than passed on the command line because PE_parse_boot_argn does not
-+		 * parse hex: it turned fffffff0 into 0x666666 and the dereference faulted.
-+		 */
-+		{
-+			extern void boot_progress_value(const char *label, uint64_t value);
-+			extern void boot_progress_freeze(void);
-+			const uintptr_t probe_meta = (uintptr_t)0xfffffff006add1d0ULL;
-+			const uintptr_t probe_service = (uintptr_t)0xfffffff007ac94f8ULL;
-+
-+			boot_progress_stage("tb9707f: storage metadata");
-+			boot_progress_value("meta", (uint64_t)probe_meta);
-+			boot_progress_value("svc", (uint64_t)probe_service);
-+			boot_progress_value("link", *(volatile uint64_t *)(probe_meta + 16));
-+			boot_progress_value("blksz", *(volatile uint32_t *)(probe_meta + 32));
-+			boot_progress_value("svcsz", *(volatile uint32_t *)(probe_service + 32));
-+			boot_progress_value("tcr", __builtin_arm_rsr64("tcr_el1"));
-+			boot_progress_value("sctlr", __builtin_arm_rsr64("sctlr_el1"));
-+			boot_progress_value("ttbr0", __builtin_arm_rsr64("ttbr0_el1"));
-+			boot_progress_value("ttbr1", __builtin_arm_rsr64("ttbr1_el1"));
-+			boot_progress_freeze();
-+		}
- 		setconf();

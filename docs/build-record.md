@@ -547,3 +547,63 @@ The plan reports only four segment kinds per module (`__TEXT`, `__TEXT_EXEC`, `_
 
 The board configuration is restored to the printing state (`CONFIG_XNU_NATIVE_AES=n`,
 no RamBlock), and `porting.toml` still passes its 13-area check.
+## 2026-11-14 (cont.): the UFS transport links, and its probe runs
+
+**The storage transport is in the kernel.** Getting there closed the question that had blocked
+every block driver in this revision.
+
+### The IOMedia metaclass, found
+
+The audit covers IOBlockStorageDevice, not IOMedia, and IOMedia::metaClass is exported by
+neither image. Reading the storage module's `__TEXT_EXEC` for metaclass getters
+(ADRP x0,#page; ADD x0,x0,#off; RET) and classifying each target by its *inheritance structure*
+found it on hardware:
+
+| target | structure | size |
+| --- | --- | --- |
+| `0xfffffff006add1d0` | superclass is IOService (tag 6) | `0x90` — IOBlockStorageDevice |
+| `0xfffffff006add360` | superclass is IOService | `0xc0` — IOStorage |
+| `0xfffffff006add1f8` | superclass's superclass is IOService (tag 5) | `0x158` — **IOMedia** |
+
+Class-name comparison cannot identify them: the className field reads zero on the live object as
+well as in the image, because it is written by the constructor. Inheritance is the signal that
+survives.
+
+`scripts/build-ufs-bindings.py <io-media-metaclass>` reads the audit for the block-storage
+addresses, takes the IOMedia metaclass as a device measurement, binds all twelve unresolved
+imports into `original-bindings.S`, and re-archives `build/sheng-ufs/libShengUfs.a`:
+
+```text
+PASS: libShengUfs.a bound with 12 original addresses (IOMedia meta 0xfffffff006add1f8)
+```
+
+### What the link then needed
+
+```text
+_verified_root_key, _verified_root_policies, _verified_root_policy_count, _vr_open,
+_vr_verify_block, _vr_xnu_crypto   from NativeUfsBlock
+```
+
+The transport reads through the verified-block path, so the VerifiedRoot kit objects and the
+policy bundle have to be linked even with `CONFIG_XNU_VERIFIED_ROOT_PROBE=n`.
+`scripts/build-verified-root-bundle.py` now emits the bundle form the transport references, and
+both archives travel in a single `CONFIG_XNU_EXTRA_LD_ARCHIVES` value — two separate keys in the
+defconfig means the last one wins and the other archive leaves the link:
+
+```text
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/boot-progress/libBootProgress.a {tree}/build/verified-root-xnu/libVerifiedRootProbe.a"
+```
+
+The kernel links with the UFS transport for the first time: `vm-artifacts/kernel-ufs2-20261114.macho`.
+
+### The driver says nothing without a probe
+
+NativeUfs.cpp is explicit — "no MMIO is touched unless a probe or an explicitly selected root
+route is present" — so a plain boot prints nothing from the driver. With `native-ufs-probe=7`
+(the two-SID stream survey) the driver runs, but the panel became unreadable: the OS patch
+redirects both `PE_kputc` and `vcputc` to `boot_progress_putc`, so every character is drawn
+twice and the text overlaps.
+
+**Next**: make the console draw once — keep the `vcputc` redirect and drop the `PE_kputc` one, or
+give the two paths separate cursors — then read what probe 7 reports about this board's UFS
+controller and SID mappings.

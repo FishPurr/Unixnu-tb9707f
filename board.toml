@@ -104,6 +104,9 @@ archives = [
   # the VirtIO transport; the same step for NativeUfsBlock is still to write, which is why
   # configs/tb9707f_defconfig leaves CONFIG_XNU_NATIVE_UFS off.
   "component:ShengUfs",
+  # The UFS transport imports the original storage classes; this binds each unresolved name to
+  # the address the storage ABI audit recorded, plus the IOMedia metaclass the probe measured.
+  "build-ufs-bindings.py 0xfffffff006add1f8",
   "component:VirtioMmioBlock",
   "component:RamBlock",
   "component:AppleKeyStoreState",
@@ -226,9 +229,13 @@ timeout = 3
 # (docs/xnu/boot-arguments#apply-arguments).
 # keepsyms keeps the panic symbolication; it is here because the seal step passes these as one
 # --kernel-args token, and a lone "-v" is read as an option by its argument parser.
+# tbvmeta/tbvsvc are the two metaclass addresses the storage ABI audit reads, computed from the
+# prelink candidate by scripts/audit-storage-addresses.py. They ride on the command line so the
+# kernel does not have to be rebuilt when the candidate changes.
 kernel_args = [
   "-v",
   "keepsyms=1",
+  "native-ufs-probe=7",
 ]
 
 # The entry probe answered what it could: green, blue and magenta bands together mean the

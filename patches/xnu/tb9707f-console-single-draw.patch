@@ -1,0 +1,14 @@
+From tb9707f-console-single-draw
+Subject: [PATCH 4/4] console: draw each character once
+
+zzz-boot-progress.patch redirects PE_kputc, vcputc and _cnputc to boot_progress_putc. kprintf
+goes through PE_kputc and the video console calls vcputc for the same character, so every glyph
+is drawn twice at two cursor positions and the panel overlaps its own text. The PE_kputc
+redirect is the one kept: every kprintf and IOLog goes through it, and the board's stage markers
+call boot_progress_stage directly.
+
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1234,2 +1234,1 @@
+-	if (boot_progress_active()) { boot_progress_putc(c); return; }
+ 	if (gc_initialized && gc_enabled) {

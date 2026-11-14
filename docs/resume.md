@@ -214,6 +214,38 @@ boots **this kernel** under AAVMF: EFI/BOOT/BOOTAA64.EFI, the kernel image, a QE
 `unixnu.toml` entry, plus whatever loader path UniXNU uses for a kernel entry. That staging is
 the remaining work before the audit can run.
 
+## Continue here (2026-11-14 night)
+
+A kernel build was left running in the VM (`~/logs/dev-single4.log`); it adds the
+single-draw console patch. When it reports `KERNEL-OK`, the sequence to finish the UFS probe
+reading is:
+
+```sh
+cd ~/UniXNU
+export PATH=/opt/unixnu-linux/bin:$PATH
+T=out/tb9707f/ipados-17.7.11-21H461/tb9707f/tree
+rm -f $T/build/xnu-prelink/native-apfs-load-positive.*
+python3 $T/scripts/build-storage-candidate.py out/tb9707f/ipados-17.7.11-21H461/tb9707f/kernel
+python3 $T/scripts/build-ufs-bindings.py 0xfffffff006add1f8     # in $T
+./unixnu build payload -D ../UniXNU-tb9707f --unique-chip-id 0x1254d459 --trust-cache build/tb9707f.trustcache
+./unixnu bootimg -D ../UniXNU-tb9707f --uefi ../uefi-tb9707f --dtb ../uefi-tb9707f/Resources/DTBs/9707f.dtb
+```
+
+Then flash `boot_b`, `--set-active=b`, reboot, and read the `NativeUfs` probe-7 lines from the
+panel. The kernel command line already carries `-v keepsyms=1 native-ufs-probe=7`.
+
+Two things to remember about this configuration:
+
+- The UFS window needs `CONFIG_XNU_NATIVE_UFS=y` **and** the bindings recipe in `[kernel] archives`
+  (`build-ufs-bindings.py 0xfffffff006add1f8`); the IOMedia metaclass address is a device
+  measurement and is stable across rebuilds like the block-storage one.
+- `CONFIG_XNU_EXTRA_LD_ARCHIVES` must hold **both** archives in one value
+  (`.../libBootProgress.a .../libVerifiedRootProbe.a`); two separate keys make the last one win
+  and the other archive drops out of the link.
+
+If the panel is still unreadable after the single-draw patch, the next suspect is `_cnputc` in
+`serial_console.c`, which the OS patch also redirects.
+
 ## Getting the tablet back
 
 `boot_a` and Android are untouched, so `fastboot --set-active=a` always returns the unit.

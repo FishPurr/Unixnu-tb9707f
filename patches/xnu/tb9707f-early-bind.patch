@@ -1,20 +1,19 @@
 From tb9707f-early-bind
-Subject: [PATCH 2/2] arm: mark the firmware window physical, bind it early, trace the console
+Subject: [PATCH 2/3] arm: mark the firmware window physical and bind it early
 
 initialize_screen maps the framebuffer only when makeMapping = (kernel_map == VM_MAP_NULL)
-|| (1 & v_baseAddr): the low bit of the boot-args video base is the b0 marker for a physical
-address. DarwinBoot hands over the raw GOP address, and PE_init_platform copies it into
-PE_state.video before arm_vm_init runs, so XNU took 0xC9C00000 for an already mapped kernel
-address and the bind inside the console setup wrote there with the MMU on. Both copies are
-marked here because initialize_screen reads the PE_state one.
+|| (1 & v_baseAddr): the low bit is the b0 marker for a physical address. DarwinBoot hands
+over the raw GOP address and PE_init_platform copies it into PE_state.video before arm_vm_init,
+so XNU took 0xC9C00000 for a mapped kernel address and the bind inside the console setup wrote
+there with the MMU on. Both copies are marked.
 
 The block also binds the window early, device-mapped, because the upstream hook lives in
-vc_set_vinfo, which does not exist until PE_create_console; and it drops two stage markers
-around PE_create_console so the panel says whether that call is what stops.
+vc_set_vinfo which does not exist until PE_create_console, and it marks the console call so the
+panel can say whether that call is what stops.
 
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -534,7 +534,40 @@
+@@ -534,7 +534,39 @@
  	boot_progress_stage("arm_vm_init enter");
  	arm_vm_init(xmaxmem, args);
  	boot_progress_stage("arm_vm_init returned");
@@ -25,11 +24,10 @@ around PE_create_console so the panel says whether that call is what stops.
 +	 * First, the b0 convention. initialize_screen decides whether it has to map the
 +	 * framebuffer with makeMapping = (kernel_map == VM_MAP_NULL) || (1 & v_baseAddr),
 +	 * i.e. a physical address is marked by its low bit and anything else is taken as an
-+	 * already-mapped kernel address. DarwinBoot passes the raw GOP address, so XNU
-+	 * treated 0xC9C00000 as a virtual address and the first bind inside the console
-+	 * setup wrote there with the MMU on. PE_init_platform copies that address into
-+	 * PE_state.video long before this point, which is why both copies are marked:
-+	 * initialize_screen reads the PE_state one.
++	 * already-mapped kernel address. DarwinBoot passes the raw GOP address, and
++	 * PE_init_platform copies it into PE_state.video before arm_vm_init runs, so XNU took
++	 * 0xC9C00000 for an already mapped kernel address and the bind inside the console
++	 * setup wrote there with the MMU on. Both copies are marked for that reason.
 +	 *
 +	 * Second, bind early and device-mapped. The upstream hook binds from vc_set_vinfo,
 +	 * which does not exist until PE_create_console, and the phases that
@@ -55,7 +53,7 @@ around PE_create_console so the panel says whether that call is what stops.
  	if (debug_boot_arg) {
  		patch_low_glo();
  	}
-@@ -621,4 +654,6 @@
+@@ -621,4 +653,6 @@
 +	boot_progress_stage("tb9707f: create console");
  	PE_create_console();
 +	boot_progress_stage("tb9707f: console created");

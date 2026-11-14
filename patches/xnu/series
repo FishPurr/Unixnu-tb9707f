@@ -6,3 +6,4 @@
 tb9707f-boot-progress.patch
 tb9707f-early-bind.patch
 tb9707f-trace-startup.patch
+tb9707f-console-single-draw.patch

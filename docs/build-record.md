@@ -480,3 +480,27 @@ bindings, 14 pure-virtual traps, `live_native_4k = true`, live instance sizes
 unresolved `IOBlockStorageDevice`/`IOMedia` imports to the recorded original addresses. That is
 what has been keeping `libShengUfs.a` from linking, and therefore
 `configs/tb9707f_storage_defconfig` from building.
+### IOMedia::metaClass, where the search stands
+
+```
+iomedia:  0000000000000000      (both extents scanned, no hit)
+iomwhere: 0000000000000000
+```
+
+The self-check line confirms the reading method is right: the known IOBlockStorageDevice
+metaclass's className pointer is non-zero and points at a name, and its class size reads 0x90.
+So the layout (superClassLink 16, className 24, classSize 32) is correct and the metaclass objects
+are reachable — the IOMedia object simply is not inside IOStorageFamily's `__DATA`
+(`0xfffffff006add000 + 0x3b1`) or `__DATA_CONST` (`0xfffffff005cb3200 + 0x5c10`) in this image.
+
+Next ideas, in order:
+
+1. Scan the whole prelinked kext data window rather than one module's extents. The plan lists every
+   module's extents, so a probe can walk them all; the earlier unbounded attempt faulted only
+   because it read past a mapped extent, not because the idea is wrong.
+2. Look for IOMedia the way the audit found IOBlockStorageDevice: locate `IOMedia`'s vtable through
+   a method that the storage module calls, then read its metaclass getter.
+3. Treat the symbol as optional: the UFS transport needs `__ZN7IOMedia9metaClassE` only for the
+   calls that construct IOMedia children. The owner-root path needs `_native_verified_block_root_authorized`
+   as well, which ShengUfs does not implement at all — so the storage configuration needs a decision
+   about which transport provides the owner-root glue before the IOMedia symbol becomes the blocker.

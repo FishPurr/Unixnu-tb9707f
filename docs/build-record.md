@@ -504,3 +504,46 @@ Next ideas, in order:
    calls that construct IOMedia children. The owner-root path needs `_native_verified_block_root_authorized`
    as well, which ShengUfs does not implement at all — so the storage configuration needs a decision
    about which transport provides the owner-root glue before the IOMedia symbol becomes the blocker.
+## 2026-11-14 (cont.): no block transport links without the same bindings
+
+Trying to reach a root device **without** the UFS transport, on the reasoning that the UFS
+driver was the thing blocking:
+
+1. **`md`**, XNU's memory disk: not in this kernel. There is no `md` source in the iOS XNU tree
+   and no `md_*` symbol, so `rd=md0` has nothing to attach.
+2. **RamBlock** (`CONFIG_XNU_NATIVE_RAM_BLOCK=y`): its gate is reachable — `NATIVE_AES` needs the
+   prelinked provider (which the board now uses) and, with no AES audit record present, the AES
+   bindings recipe falls back to the recorded `scripts/data/native-aes-original-bindings.S`. The
+   kernel build then fails in the link for the same reason the UFS build did:
+
+   ```text
+   __ZN14NativeRamBlock11attachStoreEv in libRamBlock.a(NativeRamBlock.o)
+   __ZN14NativeRamBlock4stopEP9IOService in libRamBlock.a(NativeRamBlock.o)
+   ```
+
+   `NativeRamBlock` is an `IOBlockStorageDevice` subclass too, so it needs exactly the bindings
+   `NativeUfsBlock` needs — and the one symbol that cannot be resolved from the audit or the
+   prelink report is `__ZN7IOMedia9metaClassE`.
+
+So every block transport in this UniXNU revision — UFS, RamBlock, VirtioMmioBlock — lands on the
+same original-ABI binding step, and the storage configuration stays gated on it.
+
+### Where the IOMedia symbol has to come from
+
+Facts established on the device and in the image:
+
+| Attempt | Result |
+| --- | --- |
+| scan IOStorageFamily `__DATA` for className "IOMedia" | no hit |
+| scan IOStorageFamily `__DATA` and `__DATA_CONST` | no hit |
+| scan all 58 kext `__DATA`/`__DATA_CONST` extents (offsets from `meta`) | no hit |
+| known metaclass self-check | className pointer non-zero, classSize 0x90 — the reading method is right |
+| image scan for a pointer to the "IOMedia" cstring | none: the field is zero until the class is constructed |
+
+The plan reports only four segment kinds per module (`__TEXT`, `__TEXT_EXEC`, `__DATA`,
+`__DATA_CONST`), so the extents were all covered. What has not been tried is decoding
+`IOMedia`'s metaclass getter out of the storage module's `__TEXT_EXEC` the way the audit decodes
+`IOBlockStorageDevice`'s, which needs an anchor into `IOMedia`'s own vtable.
+
+The board configuration is restored to the printing state (`CONFIG_XNU_NATIVE_AES=n`,
+no RamBlock), and `porting.toml` still passes its 13-area check.

@@ -32,7 +32,7 @@ dump so later output does not overwrite it.
  	phys_carveout_init();
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -884,2 +884,76 @@
+@@ -884,2 +884,31 @@
  		bsd_init_kprintf("calling setconf\n");
 +		/*
 +		 * The original storage ABI audit reads two metaclass words from a live kernel and the
@@ -57,51 +57,6 @@ dump so later output does not overwrite it.
 +			boot_progress_value("link", *(volatile uint64_t *)(probe_meta + 16));
 +			boot_progress_value("blksz", *(volatile uint32_t *)(probe_meta + 32));
 +			boot_progress_value("svcsz", *(volatile uint32_t *)(probe_service + 32));
-+			/*
-+			 * IOMedia::metaClass is not an export of either image and its object is built at
-+			 * runtime. The known metaclass gives the layout: its className pointer at +24 names
-+			 * IOBlockStorageDevice, so the string is printed first as a self-check, then both
-+			 * storage extents are scanned for an object whose className names IOMedia. The
-+			 * extents start at fixed offsets below the known metaclass.
-+			 */
-+			{
-+				const uintptr_t data_start = probe_meta - 0x1d0;
-+				const uintptr_t data_end = data_start + 0x3b1;
-+				const uintptr_t const_start = probe_meta - 0xe29fd0;
-+				const uintptr_t const_end = const_start + 0x5c10;
-+				uintptr_t self_name = *(volatile uint64_t *)(probe_meta + 24);
-+				uintptr_t found = 0;
-+				uintptr_t where = 0;
-+
-+				boot_progress_value("selfname", self_name);
-+				if (self_name >= 0xfffffff004000000ULL && self_name <= 0xfffffff00c000000ULL) {
-+					boot_progress_value("selfstr", *(volatile uint64_t *)(uintptr_t)self_name);
-+				}
-+
-+				for (int pass = 0; pass < 2 && found == 0; pass++) {
-+					uintptr_t begin = pass == 0 ? const_start : data_start;
-+					uintptr_t end = pass == 0 ? const_end : data_end;
-+
-+					for (uintptr_t p = begin; p + 40 <= end; p += 8) {
-+						uint64_t cls = *(volatile uint64_t *)(p + 24);
-+
-+						if (cls < 0xfffffff004000000ULL || cls > 0xfffffff00c000000ULL) {
-+							continue;
-+						}
-+						if (__builtin_memcmp((const void *)(uintptr_t)cls, "IOMedia", 8) == 0) {
-+							found = p;
-+							where = pass;
-+							break;
-+						}
-+					}
-+				}
-+				boot_progress_value("iomedia", (uint64_t)found);
-+				boot_progress_value("iomwhere", (uint64_t)where);
-+				if (found != 0) {
-+					boot_progress_value("iomsuper", *(volatile uint64_t *)(found + 16));
-+					boot_progress_value("iomsize", *(volatile uint32_t *)(found + 32));
-+				}
-+			}
 +			boot_progress_value("tcr", __builtin_arm_rsr64("tcr_el1"));
 +			boot_progress_value("sctlr", __builtin_arm_rsr64("sctlr_el1"));
 +			boot_progress_value("ttbr0", __builtin_arm_rsr64("ttbr0_el1"));

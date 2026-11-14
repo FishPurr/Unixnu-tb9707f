@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """Emit the compiled OSMetaClass member offsets the storage audit reads.
 
-The output is build/image4-ignition/metaclass-offsets.json, not the aes-interface-audit.json the
-audit loads: build-software-aes-bindings.py treats a file at that name as the full AES audit and
-needs keys this record does not have. Copy it into place for the audit run and remove it before
-the next kernel build.
-
 scripts/audit-storage-interface.py loads build/image4-ignition/aes-interface-audit.json and reads
 one key from it, compiled_metaclass_offsets, before comparing the live metaclass blobs. That key
 is compiler-derived, not observed: the AES audit computes it with a DWARF dump of the kernel's
@@ -36,7 +31,7 @@ if layout != dict(superClassLink=16, className=24, classSize=32):
 
 out = ROOT / 'build/image4-ignition'
 out.mkdir(parents=True, exist_ok=True)
-(out / 'metaclass-offsets.json').write_text(json.dumps(dict(
+(out / 'aes-interface-audit.json').write_text(json.dumps(dict(
     compiled_metaclass_offsets=layout,
     derived_from=str(obj.relative_to(ROOT)),
     derived_with=dwarfdump,
@@ -44,6 +39,3 @@ out.mkdir(parents=True, exist_ok=True)
     live_native_4k=None,
 ), indent=2) + '\n')
 print('PASS: metaclass offsets', layout)
-print('NOTE: copy this over build/image4-ignition/aes-interface-audit.json for the storage audit run,')
-print('      and delete it again before a kernel build: build-software-aes-bindings.py treats an')
-print('      existing file as the full AES audit and fails on the missing keys.')

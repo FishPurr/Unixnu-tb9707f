@@ -15,6 +15,7 @@ verified. Read <https://unixnu.com/porting/records> for its levels.
 
 ## State
 
+**没token了，做不动了TvT**  
 **Built and installed; not yet booted.** Every stage builds on the host and the boot image
 is written to `boot_b`, verified byte for byte. The tablet still boots Android from slot
 `a`; selecting slot `b` is the remaining step, and it needs someone watching the panel

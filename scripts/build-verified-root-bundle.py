@@ -110,11 +110,15 @@ def host_library():
     library = HOST / 'verified-root.so'
     sources = [KIT / 'include', KIT / 'src/verified_root.c', KIT / 'tests/openssl_provider.c']
     if not library.exists():
-        # The host library must be built by the host compiler: PATH carries the iOS toolchain,
-        # whose clang cannot see this system's libc headers.
+        # The host library must be built by the host compiler with the host linker: PATH carries the
+        # iOS toolchain, whose clang cannot see this system's libc headers and whose ld rejects gcc.
+        host_env = {k: v for k, v in os.environ.items()
+                    if k not in ('CC', 'CXX', 'LD', 'CPATH', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'SDKROOT',
+                                 'CCC_OVERRIDE_OPTIONS', 'DEVELOPER_DIR', 'MACOSX_DEPLOYMENT_TARGET')}
+        host_env['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
         subprocess.run(['/usr/bin/cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-fPIC', '-shared',
                         '-I', str(sources[0]), str(sources[1]), str(sources[2]),
-                        '-lcrypto', '-o', str(library)], check=True)
+                        '-lcrypto', '-o', str(library)], check=True, env=host_env)
     return library
 
 
@@ -245,6 +249,11 @@ def build_probe(policy):
                 index += 1
             elif value in ('-MF', '-MJ'):
                 index += 1
+            elif value == '-I':
+                index += 1
+                following = args[index] if index < len(args) else ''
+                if following and Path(following).is_dir():
+                    command += ['-I', following]
             elif value.startswith('-I') and not Path(value[2:]).is_dir():
                 # This revision exports libsa headers only after a link has run.
                 pass

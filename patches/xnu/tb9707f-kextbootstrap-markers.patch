@@ -1,0 +1,35 @@
+From tb9707f-kextbootstrap-markers
+Subject: [PATCH] tb9707f: mark the kext bootstrap removal steps
+
+No post-table marker was reported in the preceding hardware test. This does
+not establish which function stalled. Add markers after the initial log call,
+KLD cleanup and prelink symtab cleanup to narrow the unobserved interval.
+
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -1183,7 +1183,8 @@
+ 	OSKextLog(/* kext */ NULL,
+ 	    kOSKextLogProgressLevel |
+ 	    kOSKextLogGeneralFlag,
+ 	    "Jettisoning kext bootstrap segments.");
++	printf("tb9707f: kextbootstrap: entered\n");
+ 
+ 	/*
+ 	 * keep the linkedit segment around when booted from a new MH_FILESET
+@@ -1275,7 +1276,8 @@
+ #else
+ #error arch
+ #endif
++	printf("tb9707f: kextbootstrap: kld segments freed\n");
+ 
+ 	/*****
+ 	 * Prelinked kernel's symtab (if there is one).
+ 	 */
+@@ -1293,5 +1295,6 @@
+ 		}
+ 	}
++	printf("tb9707f: kextbootstrap: prelink symtab freed\n");
+ 
+ 	seg_linkedit = (kernel_segment_command_t *)getsegbyname("__LINKEDIT");
+ 

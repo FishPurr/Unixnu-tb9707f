@@ -7,3 +7,14 @@ tb9707f-boot-progress.patch
 tb9707f-early-bind.patch
 tb9707f-trace-startup.patch
 tb9707f-console-single-draw.patch
+tb9707f-timer-probe.patch
+tb9707f-net-markers.patch
+tb9707f-platform-match.patch
+tb9707f-max-cpus.patch
+tb9707f-startup-markers.patch
+tb9707f-dttop-probe.patch
+tb9707f-console-one-renderer.patch
+tb9707f-kextbootstrap-markers.patch
+# tb9707f-sync-matching.patch
+tb9707f-dtpe-markers.patch
+# tb9707f-sync-wait.patch

@@ -1,0 +1,45 @@
+From tb9707f-dttop-probe
+Subject: [PATCH] tb9707f: capture the tree IOKit is initialized with
+
+The platform root service is named J120AP while SecureDT reports a device-tree root that
+answers /arm-io, so the kernel may hold two different trees. Capture both, plus the tree
+pointer PE recorded, for a later probe to print: this runs long before the panel shows the
+interesting part of the log.
+
+diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -30,3 +30,7 @@
+ #include <libkern/c++/OSKext.h>
+ #include <libkern/section_keywords.h>
++volatile uint64_t tb9707f_iokit_dttop;
++volatile uint64_t tb9707f_iokit_rootname;
++volatile uint64_t tb9707f_dt_rootname;
++volatile uint64_t tb9707f_dt_model;
+ #include <libkern/version.h>
+@@ -168,3 +172,25 @@
+ 	gRootNub->attach(NULL);
+ 
++	{
++		const char *nm = gRootNub->getName();
++		uint64_t pk = 0;
++		for (unsigned i = 0; nm != NULL && nm[i] != 0 && i < 8; i++) { pk |= ((uint64_t)(unsigned char)nm[i]) << (8 * i); }
++		tb9707f_iokit_rootname = pk;
++		tb9707f_iokit_dttop = (uint64_t)(uintptr_t)dtTop;
++		DTEntry e;
++		void const *v = NULL;
++		unsigned int len = 0;
++		if (kSuccess == SecureDTLookupEntry(0, "/", &e)) {
++			uint64_t q = 0;
++			if (kSuccess == SecureDTGetProperty(e, "name", &v, &len)) {
++				for (unsigned i = 0; v != NULL && i < len && i < 8; i++) { q |= ((uint64_t)((const unsigned char *)v)[i]) << (8 * i); }
++				tb9707f_dt_rootname = q;
++			}
++			q = 0;
++			if (kSuccess == SecureDTGetProperty(e, "model", &v, &len)) {
++				for (unsigned i = 0; v != NULL && i < len && i < 8; i++) { q |= ((uint64_t)((const unsigned char *)v)[i]) << (8 * i); }
++				tb9707f_dt_model = q;
++			}
++		}
++	}
+ 	/* If the bootstrap segment set up a function to record startup

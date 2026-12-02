@@ -1,0 +1,38 @@
+From tb9707f-max-cpus
+Subject: [PATCH] tb9707f: settle the CPU count after lockdown
+
+A non-Apple platform never reports its CPUs to the kernel. ml_set_max_cpus()
+is called only by iokit/Kernel/IOCPU.cpp, which publishes interrupt-backed CPU
+sources, and by iokit/Kernel/arm/AppleARMSMP.cpp, which reads Apple's SMC and
+device-tree topology. Neither matches this board, so max_cpus_initialized stays
+unset and ml_wait_max_cpus() sleeps for good. kperf_init_early() calls it before
+bsd_init(), which is where the boot stops on hardware.
+
+The kernel has already recorded the count from the platform topology in
+machine_info.max_cpus by this point, and startup.c requires the count to be
+final by the time PE_lockdown_iokit() returns. Settle it there so every later
+consumer, starting with kperf, sees a decided value.
+
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -100,3 +100,4 @@
+ #include <kern/kpc.h>
+ #include <kern/zalloc.h>
++#include <arm/machine_routines.h>
+ #include <kern/locks.h>
+@@ -810,7 +811,14 @@
+ 	PE_lockdown_iokit();
+ #endif
++	/*
++	 * Nothing on this platform publishes CPUs: IOCPU needs interrupt-backed
++	 * sources and AppleARMSMP needs Apple's SMC topology, so ml_wait_max_cpus()
++	 * would sleep forever. The count came from the platform topology in
++	 * machine_conf() and startup requires it to be final by now.
++	 */
++	ml_set_max_cpus(machine_info.max_cpus);
+ 	/*
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+ 	 * at the latest
+ 	 */
+ 	vm_set_restrictions(machine_info.max_cpus);

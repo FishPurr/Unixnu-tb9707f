@@ -1,5 +1,7 @@
 # Resume here
 
+Latest diagnostic iteration: see `bringup-kextbootstrap-20261115.md`. The kernel now boots past machine lockdown, PE_lockdown_iokit and vm_set_restrictions, and stops inside kperf_init_early at ml_wait_max_cpus because nothing on this board calls ml_set_max_cpus. Settling the CPU count (tb9707f-max-cpus.patch) has since fixed that: bsd_init now runs and reaches dlil_init, where kernel threads created after bsd_init are never scheduled.
+
 State on 2026-11-12. Everything below is on disk in the UTM VM and mirrored to the host
 workspace; nothing is in memory only.
 

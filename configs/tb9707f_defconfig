@@ -29,7 +29,7 @@ CONFIG_XNU_DT_PANIC_REGION=y
 # SM8250 (kona) implements ARMv8.1 PAN, so copyin/copyout must manage it at exception entry.
 # alioth sets this; the j716f port reached the kernel without it and had no need of it while
 # running no userland-facing copy path.
-CONFIG_XNU_NATIVE_PAN=n
+CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_NATIVE_AES=n
 # The UFS transport is not linked here: ShengUfs imports IOBlockStorageDevice and IOMedia
 # members that only the original-address bindings resolve, and those need the storage ABI
@@ -44,4 +44,4 @@ CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
 # patches/xnu/tb9707f-boot-progress.patch forces XNU_BOOT_PROGRESS on, so the archive the
 # board recipe builds has to be force-loaded: CONFIG_XNU_BOOT_PROGRESS stays n, because that
 # switch would also demand the storage transport.
-CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/boot-progress/libBootProgress.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/boot-progress/libBootProgress.a {tree}/build/verified-root-xnu/libVerifiedRootProbe.a"

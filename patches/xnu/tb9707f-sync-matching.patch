@@ -1,0 +1,28 @@
+From tb9707f-sync-matching
+Subject: [PATCH] tb9707f: run platform-expert matching synchronously
+
+IOPlatformExpertDevice::startIOServiceMatching() calls registerService()
+with no options, so startMatching() schedules _IOServiceJob(kMatchNubJob)
+on the IOWorkLoop instead of probing inline. On this board the generic
+timer is programmed by ArmCpu, which only matches after ArmDTPlatform has
+configured and published /arm-io; but the matching job thread never runs
+because the scheduler never ticks because the timer is not programmed.
+
+Probe evidence: aprobe stays 0, so ArmDTPlatform::probe() is never called
+even though the ArmDTPlatform personality has no IONameMatch left.
+Break the cycle by matching the platform expert synchronously, as
+IODMAController already does (registerService(kIOServiceSynchronous)).
+
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index d0149a6..5988641 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -2094,7 +2094,7 @@ IOPlatformExpertDevice::startIOServiceMatching(void)
+ 		return false;
+ 	}
+ 
+-	registerService();
++	registerService(kIOServiceSynchronous);
+ 
+ 	return true;
+ }

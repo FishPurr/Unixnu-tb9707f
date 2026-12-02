@@ -43,6 +43,35 @@ AUDIT = ROOT / 'build/storage-abi/interface-audit.json'
 OBJECT = ROOT / 'build/sheng-ufs/NativeUfs.o'
 ARCHIVE = ROOT / 'build/sheng-ufs/libShengUfs.a'
 
+if not CANDIDATE.is_file() or not CANDIDATE.with_suffix('.json').is_file():
+    # First pass on a clean tree: the candidate comes from the prelink of a linked kernel, and the
+    # link itself needs these names. Define them as placeholders so prelink can run; the second
+    # pass, with the candidate recorded, rebinds every one of them to its audited address.
+    placeholders = [
+        '__ZN20IOBlockStorageDevice10gMetaClassE', '__ZN20IOBlockStorageDevice11requestIdleEv',
+        '__ZN20IOBlockStorageDevice13doSetPriorityEP26IOBlockStorageDeviceExtentjh',
+        '__ZN20IOBlockStorageDevice13setPropertiesEP8OSObject',
+        '__ZN20IOBlockStorageDevice20doGetProvisionStatusEyyPjP35IOBlockStorageProvisionDeviceExtenty',
+        '__ZN20IOBlockStorageDevice4initEP12OSDictionary',
+        '__ZN20IOBlockStorageDevice7doUnmapEP26IOBlockStorageDeviceExtentjj',
+        '__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass',
+        '__ZN20IOBlockStorageDeviceD2Ev', '__ZN7IOMedia9metaClassE',
+        '__ZNK20IOBlockStorageDevice11getPropertyEPK8OSSymbol', '__ZTV20IOBlockStorageDevice',
+    ]
+    lines = ['// Placeholder definitions: link a kernel to prelink before the audit exists.',
+             '.section __DATA,__data', '.balign 8']
+    for name in placeholders:
+        lines += ['.globl ' + name, name + ':', '.space 64, 0', '.balign 8']
+    source = ROOT / 'build/sheng-ufs/stub-storage-bindings.S'
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text('\n'.join(lines) + '\n')
+    stub_object = ROOT / 'build/sheng-ufs/stub-storage-bindings.o'
+    subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-c', str(source),
+                    '-o', str(stub_object)], check=True)
+    subprocess.run(['xcrun', 'ar', 'rcs', str(ARCHIVE), str(stub_object)], check=True)
+    print('PASS: placeholder storage bindings in', ARCHIVE.name,
+          '-- rerun after build-storage-candidate.py to bind the audited addresses')
+    sys.exit(0)
 candidate = CANDIDATE.read_bytes()
 plan = json.loads(CANDIDATE.with_suffix('.json').read_text())
 if hashlib.sha256(candidate).hexdigest() != plan['candidate_sha256']:

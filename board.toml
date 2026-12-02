@@ -30,7 +30,9 @@ kit = "tb9707f"
 # keybag stand-in the lock screen asks for. Every one of them is documented in porting.toml
 # under the storage area.
 include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
-           "ShengUfs", "VirtioMmioBlock", "RamBlock", "AppleKeyStoreState"]
+           # CONTROL: VerifiedRoot only, so the kernel links without NativeUfsBlock.
+           "VerifiedRoot", "ShengUfs",
+           "VirtioMmioBlock", "RamBlock", "AppleKeyStoreState"]
 
 [ipsw]
 # The donor image. These values are the ones every published SM8250 port on this OS
@@ -55,7 +57,15 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 # first_lba 2315048 (0x235328) to last_lba 61933562 (0x3b107fa), 59618515 blocks =
 # 244197437440 bytes, which is exactly what `blockdev --getsize64` reports for /dev/block/sda18.
 # Installing this image overwrites that range.
-first_lba = 0x235328
+# 0x2235328 = 35869480 = userdata's first block plus 2**25 blocks (128 GiB). The bootloader's
+# sparse writer was measured to place one block correctly at userdata+2**25 and at userdata+2**23,
+# but not at userdata+53327059 (203 GiB), so the carve-out sits at a supported offset.
+# The root image does not take the whole partition: Android's /data lives in the same range,
+# and this unit keeps slot a bootable. The carve-out below is the last 24 GiB of userdata
+# (6291456 blocks of 4096 bytes), starting at 55642107 = 0x351007b; only that range is written.
+# It holds ~8.4 GiB of OS + SystemOS windows, the 4 KiB manifest, and the driver's 1 GiB
+# end-of-userdata reserve.
+first_lba = 0x2235328
 last_lba = 0x3b107fa
 lba_bytes = 4096
 windows = [
@@ -103,9 +113,10 @@ archives = [
   # addresses the storage ABI audit records. scripts/build-virtio-mmio-bindings.py is that step for
   # the VirtIO transport; the same step for NativeUfsBlock is still to write, which is why
   # configs/tb9707f_defconfig leaves CONFIG_XNU_NATIVE_UFS off.
+  # Storage stage. The transport is linked again now that the platform expert gets as far as
+  # bsd_init: measured 2026-11-20, with NATIVE_UFS off the image reaches
+  # "bsd_init: calling setconf" and stops there because there is no IOMedia provider to mount.
   "component:ShengUfs",
-  # The UFS transport imports the original storage classes; this binds each unresolved name to
-  # the address the storage ABI audit recorded, plus the IOMedia metaclass the probe measured.
   "build-ufs-bindings.py 0xfffffff006add1f8",
   "component:VirtioMmioBlock",
   "component:RamBlock",
@@ -235,7 +246,48 @@ timeout = 3
 kernel_args = [
   "-v",
   "keepsyms=1",
-  "native-ufs-probe=7",
+  # Storage stage. native-ufs-probe=7 is the read-only SMMU survey and its start returns false,
+  # which is what the panel after it looks like: the boot goes on to bsd_init and stops at setconf
+  # with no root device. This asks for the real thing -- controller bring-up, root layout from the
+  # GPT, and the OS/SystemOS windows published as block devices for IOFindBSDRoot.
+  "native-ufs-root=1",
+  # offline-apfs-load=1: gates native_apfs_load_probe() in bsd_init.c (DEVELOPMENT). Without it
+  # the probe returns before OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs"), so the
+  # apfs vfs is never registered by the probe path. Same key alioth sets (ref/alioth/board.toml:425).
+  "offline-apfs-load=1",
+  # The SMMU stream the UFS host is behind. NativeUfs defaults to 0x60, which is the sheng
+  # board's SM8550 value; alioth's record states that SM8250 routes the UFS host through 0x0e0
+  # and 0x4e0, and this board is the same SoC, so the same pair is passed here. The stream ids
+  # come from that other SM8250 port, not from this tablet's own ADT or GPT.
+  "native-ufs-stream=0xe0",
+  "native-ufs-stream2=0x4e0",
+  # The root image lives in the last 24 GiB of userdata, not at its first block, so Android's
+  # filesystem in the same partition is left alone. This is the absolute LBA where it starts:
+  # 0x351007b = 55642107, the first_lba of the [userdata] carve-out below.
+  "native-ufs-root-first=0x2235328",
+  # Bring-up shortcut: this kernel has no owner-signed root manifest, so the driver's window
+  # validation refuses every window at the identity phase and nothing is ever published. With
+  # this argument the windows are published without it. Recorded in porting.toml as a shortcut;
+  # the qualified route is the verified root bundle alioth builds.
+  "native-ufs-unverified-root=1",
+  # Bring-up shortcut: AMFI's security.mac.img4 sysctls report what the boot chain
+  # attested, and this chain attests nothing. Their handlers never return on this
+  # board, and launchd queries one during start-up, so the boot stops inside the
+  # sysctl with no output. This refuses that subtree with EPERM instead.
+  # Recorded in porting.toml as a shortcut; the qualified route is the verified root
+  # bundle, which is what makes those nodes answer truthfully.
+  "native-skip-amfi-sysctl=1",
+  # SMP stage: alioth boots eight cores on this SoC with these four arguments. The DTS
+  # already matches alioth (unixnu,cluster-type E on cpu0-3, P on cpu4-7); these make the
+  # parsed topology actually run as eight cores.
+  "sheng-smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "armcpu-diagnostics=1",
+  "cpus=4",
+  # startup_debug makes kernel_startup_initialize_upto print every initializer it is about to
+  # call, with its address: the last line on the panel then names the function that stalls.
+  "startup_debug=1",
 ]
 
 # The entry probe answered what it could: green, blue and magenta bands together mean the
@@ -270,3 +322,30 @@ owned_memory_size = "0x100000000"
 # the error that protects /chosen/unique-chip-id and /chosen/chip-id from being dropped.
 unique_chip_id = "required"
 packed_data_ramdisk = true
+# IOFindBSDRoot picks the root media in this order: rd=/rootdev= on the command line,
+# /chosen/root-matching, /chosen/boot-uuid, and only then a fallback of IOProviderClass=IOMedia
+# with Content="Apple_HFS". This board carries none of the first three, and no media here is
+# Apple_HFS, so without this key the fallback can never match: setconf() blocks and vfs_mountroot()
+# is never reached. This writes /chosen/root-matching as
+# {"IOProviderClass":"IOMedia","IOPropertyMatch":{"UUID":<volume UUID>}} (devicetree.py:324-327),
+# which OSUnserializeXML accepts as a bare <dict>.
+#
+# The value is the SystemOS window's volume UUID, not the OS window's. Both windows are published
+# and both carry /sbin/launchd, but only SystemOS carries the dyld shared cache: reading
+# out/tb9707f/ipados-17.7.11-21H461/tb9707f/userdata/userdata-root.img by manifest window shows
+# "com.apple.dyld" 0 times and "dyld_shared_cache" 0 times in the OS window, against 64 and 95
+# times in the SystemOS window. With the OS window as root, dyld reaches userland, fails to find
+# /usr/lib/libSystem.B.dylib or any cache, writes
+# "tried: '/usr/lib/libSystem.B.dylib' (no such file, no dyld cache)", and aborts.
+root_match_volume_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+
+# AMFI waits for a PMGR to publish the platform's power state before it will authenticate the
+# root volume. This board has neither an Apple PMGR nor the sheng PMGR stand-in component
+# (alioth links ShengPlatformPower and passes sheng-pmgr=2 for exactly this), and
+# scripts/unixnu/payload.py refuses a native UFS root boot without one of the two. The device
+# tree property Apple itself uses to say "there is no PMGR to wait for" is vmm-present, and the
+# recipe accepts it as the alternative to the stand-in. It is a bring-up shortcut, not a claim
+# about the hardware: it asks Apple's platform code for the path a virtual machine takes, which
+# is also the path with no SEP behind it.
+[adt.defaults.u32]
+vmm-present = 1

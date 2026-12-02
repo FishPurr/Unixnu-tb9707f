@@ -1,0 +1,10 @@
+# Active board diagnostics; matches the VM test configuration.
+tb9707f-boot-progress.patch
+tb9707f-early-bind.patch
+tb9707f-trace-startup.patch
+# tb9707f-console-single-draw.patch
+tb9707f-net-markers.patch
+tb9707f-max-cpus.patch
+tb9707f-startup-markers.patch
+tb9707f-console-one-renderer.patch
+tb9707f-kextbootstrap-markers.patch

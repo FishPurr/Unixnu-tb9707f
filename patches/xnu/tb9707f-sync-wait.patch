@@ -1,0 +1,43 @@
+# The synchronous matching wait loop no longer takes gIOServiceBusyLock on the path that
+# does not wait.
+#
+# Measured on boot_b 2026-11-20. With registerService(kIOServiceSynchronous) in
+# IOPlatformExpertDevice::startIOServiceMatching every nub the platform expert publishes is
+# matched inline, and the boot thread stopped for good inside the sync wait loop of
+# IOService::startMatching: the stage prints after doServiceMatch showed waitAgain == 0, the
+# statement that follows the waitAgain test is IOLockUnlock( gIOServiceBusyLock ), and no stage
+# after it ever appeared. Carrying the same loop with the lock pair removed took the boot through
+# it and on to the next nub, so releasing that lock is what the boot thread did not come back
+# from. The lock exists to publish the waiter state against a concurrent _adjustBusy wakeup,
+# which only matters when this thread is about to wait, so it is now taken on the waitAgain
+# branch around assert_wait and released before thread_block -- the ordering the wait requires
+# anyway. This is a bring-up workaround on a board whose synchronous early matching has no second
+# publisher; the markers that found it are not part of the patch.
+#
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -1154,12 +1154,12 @@
+ 				}
+ 
+ 				lockForArbitration();
+-				IOLockLock( gIOServiceBusyLock );
+ 
+ 				waitAgain = ((prevBusy < (__state[1] & kIOServiceBusyStateMask))
+ 				    && (0 == (__state[0] & kIOServiceInactiveState)));
+ 
+ 				if (waitAgain) {
++					IOLockLock( gIOServiceBusyLock );
+ 					__state[1] |= kIOServiceSyncPubState | kIOServiceBusyWaiterState;
+ 				} else {
+ 					__state[1] &= ~kIOServiceSyncPubState;
+@@ -1169,9 +1169,9 @@
+ 
+ 				if (waitAgain) {
+ 					assert_wait((event_t) this /*&__state[1]*/, THREAD_UNINT);
++					IOLockUnlock( gIOServiceBusyLock );
+ 				}
+ 
+-				IOLockUnlock( gIOServiceBusyLock );
+ 				if (waitAgain) {
+ 					thread_block(THREAD_CONTINUE_NULL);
+ 				}

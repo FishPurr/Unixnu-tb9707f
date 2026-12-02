@@ -1,0 +1,57 @@
+From tb9707f-sreg-markers
+Subject: [PATCH] tb9707f: mark IOService::registerService steps
+
+registerService() for the /defaults IOPlatformDevice hangs. These markers split
+platformAdjustService, IOInstallServicePlatformActions, IOInstallServiceSleepPlatformActions
+and startMatching so the exact step is visible on the panel.
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+index 4903e7d..2977d36 100644
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include <IOKit/system.h>
+ #include <IOKit/IOService.h>
++extern "C" void boot_progress_stage(const char *);
+ #include <libkern/OSDebug.h>
+ #include <libkern/c++/OSAllocation.h>
+ #include <libkern/c++/OSContainers.h>
+@@ -1152,6 +1153,7 @@ IOService::startMatching( IOOptionBits options )
+ 				if ((__state[1] & kIOServiceNeedConfigState)) {
+ 					doServiceMatch( options );
+ 				}
++				boot_progress_stage("sm: afterMatch");
+ 
+ 				lockForArbitration();
+ 				IOLockLock( gIOServiceBusyLock );
+@@ -1173,7 +1175,9 @@ IOService::startMatching( IOOptionBits options )
+ 
+ 				IOLockUnlock( gIOServiceBusyLock );
+ 				if (waitAgain) {
++					boot_progress_stage("sm: block");
+ 					thread_block(THREAD_CONTINUE_NULL);
++					boot_progress_stage("sm: woke");
+ 				}
+ 			} while (waitAgain);
+ 		}
+@@ -5373,7 +5377,9 @@ IOService::doServiceMatch( IOOptionBits options )
+ 					}
+ 					resourceKeys = copyPropertyKeys();
+ 				}
++				boot_progress_stage("dsm: probe");
+ 				probeCandidates( matches );
++				boot_progress_stage("dsm: probed");
+ 			} else {
+ 				matches->release();
+ 			}
+@@ -5419,8 +5425,10 @@ IOService::doServiceMatch( IOOptionBits options )
+ 	__state[1] &= ~kIOServiceConfigState;
+ 	scheduleTerminatePhase2();
+ 
++	boot_progress_stage("dsm: busy-");
+ 	_adjustBusy( -1 );
+ 	unlockForArbitration();
++	boot_progress_stage("dsm: done");
+ }
+ 
+ UInt32

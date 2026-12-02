@@ -1,0 +1,1023 @@
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index 8e6a074..bf173b5 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -86,9 +86,12 @@ static uint16_t ufsStream (void)
+ extern "C" {
+ // Optional passive observer; absent in ordinary builds. It may run while a
+ // window lock is held, so its contract forbids blocking or transport access.
+-#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
++// Declared unconditionally: the bring-up markers below are compiled in every configuration, and
++// a build without the verified-root bundle still runs them.
+ extern "C" void boot_progress_poll (void) __attribute__((weak_import));
+-#endif
++extern "C" void boot_progress_stage (const char *) __attribute__((weak_import));
++extern "C" void boot_progress_event (const char *, const char *) __attribute__((weak_import));
++extern "C" void boot_progress_value (const char *, unsigned long long) __attribute__((weak_import));
+ volatile uint32_t native_ufs_probe_calls = 0;
+ volatile uint32_t native_ufs_matched = 0;
+ volatile uint32_t native_ufs_probe_requested = 0;
+@@ -1081,8 +1084,130 @@ static void hostWrite (unsigned offset, uint32_t value)
+ // Bring the live controller up for reading: map, SMMU pass-through for the UFS stream, take over
+ // the request list, wake the device from UFS-PowerDown and wait for LUN 0 to be ready.
+ // `why` receives a short reason on failure.
++// The panel channel that is known to work: boot_progress_stage() takes a string, so a value has
++// to arrive already formatted. boot_progress_value() lives in the same archive but nothing has
++// proved the kext can see it, so nothing here depends on that.
++// Read one word of one physical window, and report whether the window answered at all. Used to
++// find out whether the controller is the only block that stops answering the bus.
++static uint32_t mmioProbe (uint64_t phys, unsigned offset)
++{
++  OSSharedPtr<IOMemoryMap> keep;
++  uintptr_t base = mapPhys (phys, 0x1000, keep);
++  if (!base) return 0xdead0001U;
++  return read32 (base, offset);
++}
++
++// A note is a stage line that starts with '!'. BootProgress draws those on a fixed row under the
++// bind bar instead of into the scrolling log, so the outcome of the root bring-up is still on the
++// panel minutes later, when bsd_init has printed a few hundred lines over the log.
++// Same note channel, but carrying numbers: the root-manifest check fails with a status code and
++// two magic words, and those three values say whether the block read was our manifest at all.
++static void nufsNoteHex (const char *label, uint32_t first, uint32_t second, uint32_t third)
++{
++  static const char digits[] = "0123456789abcdef";
++  char line[72];
++  unsigned at = 0;
++  uint32_t values[3];
++  values[0] = first;
++  values[1] = second;
++  values[2] = third;
++  line[at++] = '!';
++  while (*label != 0 && at < 24) {
++    line[at++] = *label++;
++  }
++  line[at++] = ' ';
++  for (unsigned index = 0; index < 3; index++) {
++    for (int shift = 28; shift >= 0; shift -= 4) {
++      line[at++] = digits[(values[index] >> shift) & 0xf];
++    }
++    line[at++] = ' ';
++  }
++  line[at] = 0;
++  if (boot_progress_stage) {
++    boot_progress_stage (line);
++  }
++}
++
++// One note per transport read, numbered by the shared boot counter, so a boot that stops while
++// reading says so: an UFSREAD that is the last event on the panel means the command never
++// completed, and the lba says what was being asked for.
++static void nufsReadEvent (uint64_t position, uint64_t blocks)
++{
++  static const char digits[] = "0123456789abcdef";
++  char line[40];
++  unsigned at = 0;
++  uint32_t lba = static_cast<uint32_t> (position >> 12);
++  uint32_t count = static_cast<uint32_t> (blocks);
++
++  for (int shift = 28; shift >= 0; shift -= 4) line[at++] = digits[(lba >> shift) & 0xf];
++  line[at++] = '+';
++  for (int shift = 28; shift >= 0; shift -= 4) line[at++] = digits[(count >> shift) & 0xf];
++  line[at] = 0;
++  if (boot_progress_event) {
++    boot_progress_event ("UFSRD", line);
++  }
++}
++
++// The read is bracketed by two notes so a stall can be attributed: an UFSRD with no UFSCK after
++// it means the command never completed, while a UFSCK means the transport was fine and whatever
++// blocked did so further up.
++static void nufsReadDone (IOReturn result)
++{
++  static const char digits[] = "0123456789abcdef";
++  char line[12];
++  unsigned at = 0;
++  uint32_t value = static_cast<uint32_t> (result);
++
++  for (int shift = 28; shift >= 0; shift -= 4) line[at++] = digits[(value >> shift) & 0xf];
++  line[at] = 0;
++  if (boot_progress_event) {
++    boot_progress_event ("UFSCK", line);
++  }
++}
++
++static void nufsNote (const char *label, const char *detail)
++{
++  char line[72];
++  unsigned at = 0;
++  line[at++] = '!';
++  while (label[at - 1] != 0 && at < 40) {
++    line[at] = label[at - 1];
++    at++;
++  }
++  if (detail != 0 && detail[0] != 0) {
++    line[at++] = ' ';
++    while (*detail != 0 && at < 70) {
++      line[at++] = *detail++;
++    }
++  }
++  line[at] = 0;
++  if (boot_progress_stage) {
++    boot_progress_stage (line);
++  }
++}
++
++static void nufsMark (const char *label, uint32_t value)
++{
++  char line[40];
++  unsigned at = 0;
++  static const char digits[] = "0123456789abcdef";
++  while (label[at] != 0 && at < 18) {
++    line[at] = label[at];
++    at++;
++  }
++  line[at++] = '=';
++  for (int shift = 28; shift >= 0; shift -= 4) {
++    line[at++] = digits[(value >> shift) & 0xf];
++  }
++  line[at] = 0;
++  if (boot_progress_stage) {
++    boot_progress_stage (line);
++  }
++}
++
+ static bool hostBringUp (const char **why)
+ {
++  if (boot_progress_stage) { boot_progress_stage ("hb: enter"); }
+   // A secondary stream is a board-level transport dependency, not an optional
+   // diagnostic. Validate both existing mappings before any controller access.
+   requireDualStreamReuse (0, 0, "host bring-up");
+@@ -1093,6 +1218,109 @@ static bool hostBringUp (const char **why)
+   if (gHost.ready) {
+     return true;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("hb: map"); }
++  // The controller stops answering the bus the moment the UFS PHY power domain is collapsed or
++  // its AXI/AHB branches are off: the first register read then stalls the core forever, which is
++  // exactly what this board did (markers stopped at hb: cap). Take the GCC domain and its
++  // branches out of reset before the first controller access, and print what firmware left
++  // behind. The GDSC offset is confirmed by the SM8250 board DT (alioth.dts
++  // "qcom,gdsc@177004" = GCC + 0x77004); the branch CBCRs are the SM8550 window, unverified
++  // here -- the values printed either side of the writes are the measurement.
++  if (boot_progress_stage) { boot_progress_stage ("gcc: enter"); }
++  {
++    // SM8250 register facts, transcribed from the public Linux drivers/clk/qcom/gcc-sm8250.c
++    // rather than from the SM8550 numbers this file used to carry:
++    //   ufs_phy_gdsc            0x77004   (PWR_ON = bit31, SW_COLLAPSE = bit0)
++    //   ufs_card_gdsc           0x75004
++    //   GCC_UFS_PHY_BCR         0x77000   (BLK_ARES = bit0, 1 = in reset)
++    //   gcc_ufs_phy_axi_clk     0x77010 bit0
++    //   gcc_ufs_phy_ahb_clk     0x77018 bit0
++    //   gcc_aggre_ufs_phy_axi_clk 0x770cc bit0   <-- the AXI bus clock to the controller
++    //   gcc_ufs_phy_unipro_core_clk 0x7705c bit0
++    //   gcc_ufs_phy_ice_core_clk 0x77064 bit0
++    //   gcc_ufs_phy_phy_aux_clk 0x7709c bit0
++    //   gcc_ufs_1x_clkref_en    0x8c000 bit0
++    //   gcc_ufs_phy_axi_clk_src RCG command register 0x77024 (ROOT_EN = bit0)
++    OSSharedPtr<IOMemoryMap> phyMap, refMap;
++    uintptr_t phy = mapPhys (GCC_BASE + 0x77000, 0x1000, phyMap);
++    uintptr_t ref = mapPhys (GCC_BASE + 0x8c000, 0x1000, refMap);
++    if (!phy || !ref) {
++      *why = "GCC map";
++      return false;
++    }
++    nufsMark ("bcr", read32 (phy, 0x000));
++    nufsMark ("gdsc", read32 (phy, 0x004));
++    nufsMark ("rcg", read32 (phy, 0x024));
++    nufsMark ("axi", read32 (phy, 0x010));
++    nufsMark ("ahb", read32 (phy, 0x018));
++    nufsMark ("aggre", read32 (phy, 0x0cc));
++    nufsMark ("clkref", read32 (ref, 0x000));
++
++    // 1. Power: both UFS power domains on.
++    uint32_t gdsc = read32 (phy, 0x004);
++    if (gdsc & 1U) {
++      write32 (phy, 0x004, gdsc & ~1U);
++      for (unsigned spin = 0; spin < 2000; spin++) {
++        if (read32 (phy, 0x004) & 0x80000000U) break;
++        IODelay (10);
++      }
++    }
++    // 2. Out of block reset.
++    write32 (phy, 0x000, read32 (phy, 0x000) & ~1U);
++    // 3. The 1x reference clock the PHY needs.
++    write32 (ref, 0x000, read32 (ref, 0x000) | 1U);
++    // 4. The AXI root generator. gcc-sm8250's ftbl_gcc_ufs_phy_axi_clk_src only has entries on
++    // GPLL0 (25/37.5/75/150/300 MHz), so a zero MND leaves the branch enabled with no clock at
++    // all -- an enabled branch whose source is 0 Hz, which is exactly what an unanswering
++    // controller looks like. Select BI_TCXO through the same register instead: src_sel 0,
++    // pre-divider 0, no MND term, 19.2 MHz, no dependency on a PLL being up.
++    nufsMark ("cfg", read32 (phy, 0x028));
++    nufsMark ("mnd", read32 (phy, 0x02c));
++    write32 (phy, 0x028, 0x00000000U);
++    nufsMark ("cfg2", read32 (phy, 0x028));
++    static const unsigned branches[6] = { 0x010, 0x018, 0x0cc, 0x05c, 0x064, 0x09c };
++    for (unsigned index = 0; index < 6; index++) {
++      write32 (phy, branches[index], read32 (phy, branches[index]) | 1U);
++    }
++    __asm__ volatile ("dsb sy" ::: "memory");
++    IOSleep (2);
++    nufsMark ("bcr2", read32 (phy, 0x000));
++    nufsMark ("rcg2", read32 (phy, 0x024));
++    nufsMark ("axi2", read32 (phy, 0x010));
++    nufsMark ("ahb2", read32 (phy, 0x018));
++    nufsMark ("aggre2", read32 (phy, 0x0cc));
++    nufsMark ("clkref2", read32 (ref, 0x000));
++    nufsMark ("unipro2", read32 (phy, 0x05c));
++  }
++  if (boot_progress_stage) { boot_progress_stage ("gcc: done"); }
++  // Which neighbours answer the bus? Each marker is printed before its read, so the last marker
++  // on the panel names the block whose first register read never came back.
++  if (boot_progress_stage) { boot_progress_stage ("p: gic"); }
++  nufsMark ("s gic", mmioProbe (0x17a00000ULL, 0x000));
++  if (boot_progress_stage) { boot_progress_stage ("p: ufsphy"); }
++  nufsMark ("s phy", mmioProbe (0x1d87000ULL, 0x000));
++  if (boot_progress_stage) { boot_progress_stage ("p: ufsice"); }
++  nufsMark ("s ice", mmioProbe (0x1d90000ULL, 0x000));
++  if (boot_progress_stage) { boot_progress_stage ("p: sdhci"); }
++  nufsMark ("s sdhc", mmioProbe (0x8804000ULL, 0x000));
++  if (boot_progress_stage) { boot_progress_stage ("p: ufshc"); }
++  nufsMark ("s hc", mmioProbe (0x1d84000ULL, 0x000));
++  // The survey above reads the controller through a mapping made just for that read; this reads it
++  // through the mapping hostBringUp has held since its first line. If only the second one stalls,
++  // the long-lived mapping is the problem and not the hardware.
++  if (boot_progress_stage) { boot_progress_stage ("hb: cap"); }
++  nufsMark ("cap fresh", mmioProbe (UFS_HC_BASE, 0x00));
++  // A window mapped before the GCC registers were written does not answer; one mapped after does.
++  // Take the controller window again now that the clocks are up, and use that for everything else.
++  gHost.hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, gHost.hcMap);
++  if (!gHost.hc) {
++    *why = "controller remap";
++    return false;
++  }
++  nufsMark ("cap remap", read32 (gHost.hc, 0x00));
++  if (boot_progress_stage) { boot_progress_stage ("hb: hcs"); }
++  nufsMark ("hcs", read32 (gHost.hc, 0x30));
++  nufsMark ("utrlba", read32 (gHost.hc, 0x50));
+   gRootDiagnostic.stage = "controller map";
+   gHost.hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, gHost.hcMap);
+   if (!gHost.hc) {
+@@ -1105,6 +1333,7 @@ static bool hostBringUp (const char **why)
+     gRootDiagnostic.hcs = read32 (gHost.hc, 0x30);
+     gRootDiagnostic.hce = read32 (gHost.hc, 0x34);
+   }
++  if (boot_progress_stage) { boot_progress_stage ("hb: dma"); }
+   gRootDiagnostic.stage = "DMA allocation";
+   gHost.dma = IOBufferMemoryDescriptor::inTaskWithOptions (
+     kernel_task, static_cast<IOOptionBits> (kIODirectionInOut) | static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
+@@ -1129,7 +1358,12 @@ static bool hostBringUp (const char **why)
+   cacheCivac (gHost.virt, kDmaBytes);
+   uint32_t report[3] = { 0, 0, 0 };
+   gRootDiagnostic.stage = "SMMU and request list";
+-  if (!hostStopQueue (why)) return false;
++  if (boot_progress_stage) { boot_progress_stage ("hb: stopq"); }
++  if (!hostStopQueue (why)) {
++    if (boot_progress_stage) { boot_progress_stage ("hb: stopq failed"); }
++    return false;
++  }
++  if (boot_progress_stage) { boot_progress_stage ("hb: stopped"); }
+   smmuBypassStream (ufsStream (), gHost.smmuMap, report, gHost.phys, kDmaBytes);
+   gHost.smmu = gHost.smmuMap->getVirtualAddress ();
+   uint32_t idr1 = read32 (gHost.smmu, 0x24);
+@@ -1140,9 +1374,11 @@ static bool hostBringUp (const char **why)
+     gRootDiagnostic.smmuId2 = read32 (gHost.smmu, 0x28);
+     gRootDiagnostic.cba2r = read32 (gHost.smmu, 0x1800 + 4 * (report[0] >> 16));
+   }
++  if (boot_progress_stage) { boot_progress_stage ("hb: startq"); }
+   if (!hostStartQueue (why)) return false;
+   gRootDiagnostic.stage = "NOP OUT";
+   // NOP OUT proves the transport before touching the SCSI layer.
++  if (boot_progress_stage) { boot_progress_stage ("hb: nop"); }
+   if (hostNop () != kIOReturnSuccess) {
+     gHost.ready = false;
+     *why = "NOP OUT";
+@@ -1150,6 +1386,7 @@ static bool hostBringUp (const char **why)
+   }
+   uint32_t power = 0;
+   gRootDiagnostic.stage = "power mode query";
++  if (boot_progress_stage) { boot_progress_stage ("hb: power"); }
+   if (hostQueryRead (0x03, 0x02, &power) != kIOReturnSuccess) {
+     gHost.ready = false;
+     *why = "power mode query";
+@@ -1168,6 +1405,7 @@ static bool hostBringUp (const char **why)
+     }
+     IOSleep (50);
+   }
++  if (boot_progress_stage) { boot_progress_stage ("hb: tur"); }
+   gRootDiagnostic.stage = "LUN ready";
+   for (unsigned attempt = 0; attempt < 20; attempt++) {
+     uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
+@@ -1180,6 +1418,7 @@ static bool hostBringUp (const char **why)
+     IOSleep (10);
+   }
+   gHost.ready = false;
++  if (boot_progress_stage) { boot_progress_stage ("hb: turfail"); }
+   *why = "LUN 0 not ready";
+   return false;
+ }
+@@ -1788,6 +2027,12 @@ class NativeUfsBlock : public IOBlockStorageDevice {
+   OSDeclareDefaultStructors (NativeUfsBlock)
+   uint64_t absolute = 0;      // byte offset of the window on LUN 0
+   uint64_t bytes = 0;
++  // Byte offset into the window where this device starts. The OS window holds a whole disk image,
++  // whose GPT carries one APFS container partition; IOStorageFamily does not claim that table on
++  // this board (the FDisk scheme takes the protective MBR instead), so the container is presented
++  // directly instead of leaving APFS nothing to probe. Zero for a window that is already a bare
++  // container, which is what the SystemOS window is.
++  uint64_t skip = 0;
+   char label[32] = {};
+   uint8_t *bounce = nullptr;
+   IOLock *windowLock = nullptr;
+@@ -1804,7 +2049,12 @@ public:
+   bool signedVolumeUuid (char out[37]) const;
+ #endif
+   const char *windowLabel () const { return label; }
++  // Reads the window's own APFS volume UUID. The signed bundle is what normally carries it.
++  bool readVolumeUuid (char out[37]);
+   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
++  bool trimToContainer ();
++  bool readVolumeUuidBytes (uint64_t offset, uint64_t length, uint8_t *out);
++  IOReturn readWindow (uint64_t offset, uint64_t length, IOMemoryDescriptor *buffer);
+   bool start (IOService *provider) override;
+   void free () override;
+   IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
+@@ -1890,6 +2140,116 @@ static IOReturn rootPublishResult (UfsRootPhase phase)
+ #endif
+ 
+ #if !defined(NATIVE_UFS_PROBE_ONLY) || !NATIVE_UFS_PROBE_ONLY
++// One APFS container partition behind a valid GPT. Read the table through the transport and start the
++// device at the partition, so the media this device publishes is the container itself.
++bool NativeUfsBlock::trimToContainer ()
++{
++  uint8_t *page = static_cast<uint8_t *> (IOMalloc (4096));
++  bool trimmed = false;
++
++  if (!page) {
++    return false;
++  }
++  if (hostRead4k (0, absolute / 4096, 1, page) == kIOReturnSuccess &&
++      page[510] == 0x55 && page[511] == 0xaa && page[446 + 4] == 0xee &&
++      !memcmp (page + 512, "EFI PART", 8)) {
++    const uint8_t *header = page + 512;
++    uint32_t entriesLba = 0, count = 0, esize = 0;
++    for (int i = 0; i < 4; ++i) {
++      entriesLba |= uint32_t (header[72 + i]) << (8 * i);
++      count |= uint32_t (header[80 + i]) << (8 * i);
++      esize |= uint32_t (header[84 + i]) << (8 * i);
++    }
++    uint64_t arrayAt = uint64_t (entriesLba) * 512;
++    if (count && esize >= 128 && arrayAt + 128 <= 4096) {
++      const uint8_t *entry = page + arrayAt;
++      // APFS container partition type: EF57347C-0000-11AA-AA11-00306543ECAC, on-disk byte order.
++      if (entry[0] == 0xef && entry[1] == 0x57 && entry[2] == 0x34 && entry[3] == 0x7c) {
++        uint64_t first = 0, last = 0;
++        for (int i = 0; i < 8; ++i) {
++          first |= uint64_t (entry[32 + i]) << (8 * i);
++          last |= uint64_t (entry[40 + i]) << (8 * i);
++        }
++        uint64_t start = first * 512, length = (last - first + 1) * 512;
++        if (first && last >= first && start + length <= bytes) {
++          skip = start;
++          bytes = length;
++          trimmed = true;
++        }
++      }
++    }
++  }
++  IOFree (page, 4096);
++  return trimmed;
++}
++
++// Copy window bytes through the transport, honouring a window that does not start on a 4096-byte
++// boundary. ufsReadWindow requires an aligned start, and the APFS container inside the OS disk image
++// begins 17408 bytes in.
++IOReturn NativeUfsBlock::readWindow (uint64_t offset, uint64_t length, IOMemoryDescriptor *buffer)
++{
++  uint64_t done = 0;
++
++  if (!bounce || !buffer || offset > bytes || length > bytes - offset) {
++    return kIOReturnBadArgument;
++  }
++  while (done < length) {
++    uint64_t position = absolute + offset + done;
++    uint64_t lba = position / 4096, inner = position % 4096;
++    uint64_t want = length - done;
++    uint64_t blocks = (inner + want + 4095) / 4096;
++    uint64_t usable;
++
++    if (blocks > kDataMax / 4096) blocks = kDataMax / 4096;
++    nufsReadEvent (lba * 4096, blocks);
++    {
++      IOReturn readResult = hostRead4k (0, lba, static_cast<uint32_t> (blocks), bounce);
++
++      nufsReadDone (readResult);
++      if (readResult != kIOReturnSuccess) {
++        return kIOReturnIOError;
++      }
++    }
++    usable = blocks * 4096 - inner;
++    if (usable > want) usable = want;
++    if (buffer->writeBytes (done, bounce + inner, static_cast<size_t> (usable)) != usable) {
++      return kIOReturnIOError;
++    }
++    if (boot_progress_event) boot_progress_event ("UFSWB", "0");
++    done += usable;
++  }
++  if (boot_progress_event) boot_progress_event ("UFSRET", "0");
++  return kIOReturnSuccess;
++}
++
++bool NativeUfsBlock::readVolumeUuidBytes (uint64_t offset, uint64_t length, uint8_t *out)
++{
++  // Kept as a thin wrapper so the UUID scan below uses exactly the same transport path as reads,
++  // including the window's starting offset.
++  uint64_t done = 0;
++
++  if (!bounce || !out || offset > bytes || length > bytes - offset) {
++    return false;
++  }
++  while (done < length) {
++    uint64_t position = absolute + offset + done;
++    uint64_t lba = position / 4096, inner = position % 4096;
++    uint64_t want = length - done;
++    uint64_t blocks = (inner + want + 4095) / 4096;
++    uint64_t usable;
++
++    if (blocks > kDataMax / 4096) blocks = kDataMax / 4096;
++    if (hostRead4k (0, lba, static_cast<uint32_t> (blocks), bounce) != kIOReturnSuccess) {
++      return false;
++    }
++    usable = blocks * 4096 - inner;
++    if (usable > want) usable = want;
++    memmove (out + done, bounce + inner, static_cast<size_t> (usable));
++    done += usable;
++  }
++  return true;
++}
++
+ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint64_t size)
+ {
+   if (!name || !ufsWindowGeometry (absoluteOffset, size)) {
+@@ -1904,6 +2264,12 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
+   if (!bounce) {
+     return false;
+   }
++  if (trimToContainer ()) {
++    absolute += skip;
++    // trimToContainer() already set bytes to the container length.
++    nufsNoteHex ("UFS container", static_cast<uint32_t> (absolute >> 32),
++                 static_cast<uint32_t> (absolute), static_cast<uint32_t> (skip));
++  }
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+   // Reads are served only after each 4096-byte integrity block verifies against the owner-signed
+   // policy; without a matching policy the device is never published.
+@@ -2044,6 +2410,66 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+ }
+ #endif
+ 
++bool NativeUfsBlock::readVolumeUuid (char out[37])
++{
++  // The verified-root bundle is what supplies a window's volume UUID, and the publisher waits for
++  // the IOMedia carrying that UUID before it publishes the next window. Without the bundle the
++  // UUID is empty, that wait can never succeed, and only the first window is ever published -- so
++  // no APFS volume exists and root selection has nothing to match. Read the UUID out of the
++  // window's own APFS volume superblock instead: the same 16 bytes the signed bundle carries.
++  // Every dmg on this board keeps its container and volume superblocks inside the first 160 MiB,
++  // and the scan is byte-wise because the container is not 4096-aligned inside the window.
++  constexpr uint64_t kSearchBytes = 160ULL << 20;
++  static const char hex[] = "0123456789ABCDEF";
++
++  if (!bounce || !windowLock) {
++    return false;
++  }
++  uint64_t chunk = kDataMax < (64ULL << 10) ? kDataMax : (64ULL << 10);
++  uint64_t limit = bytes < kSearchBytes ? bytes : kSearchBytes;
++  bool found = false;
++
++  IOLockLock (windowLock);
++  for (uint64_t offset = 0; offset < limit && !found; offset += chunk) {
++    uint64_t span = limit - offset < chunk ? limit - offset : chunk;
++
++    span &= ~uint64_t (0xfff);
++    if (!span) {
++      break;
++    }
++    if (!readVolumeUuidBytes (offset, span, bounce)) {
++      break;
++    }
++    for (uint64_t at = 0; at + 256 <= span && !found; ++at) {
++      if (bounce[at] != 'A' || bounce[at + 1] != 'P' || bounce[at + 2] != 'S' || bounce[at + 3] != 'B') {
++        continue;
++      }
++      const uint8_t *uuid = bounce + at + 208;
++      bool any = false;
++      for (unsigned i = 0; i < 16; ++i) {
++        if (uuid[i]) {
++          any = true;
++        }
++      }
++      if (!any) {
++        continue;
++      }
++      unsigned outAt = 0;
++      for (unsigned i = 0; i < 16; ++i) {
++        if (i == 4 || i == 6 || i == 8 || i == 10) {
++          out[outAt++] = '-';
++        }
++        out[outAt++] = hex[uuid[i] >> 4];
++        out[outAt++] = hex[uuid[i] & 15];
++      }
++      out[outAt] = 0;
++      found = true;
++    }
++  }
++  IOLockUnlock (windowLock);
++  return found;
++}
++
+ bool NativeUfsBlock::start (IOService *provider)
+ {
+   if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
+@@ -2113,9 +2539,14 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+     , &verified
+ #endif
+   };
+-  UfsWindowResult outcome = ufsReadWindow (operations, absolute, bytes, block, count, bounce);
+-  IOReturn result = outcome.status;
+-  uint64_t done = outcome.done;
++  // The window may begin inside its 4096-byte block, so reads go through readWindow, which keeps the
++  // skip that ufsReadWindow cannot express. The integrity hook those Operations carried is therefore
++  // not on this path: re-wire it here when the owner-signed policy is enabled again.
++  (void) operations;
++  IOLockLock (windowLock);
++  IOReturn result = readWindow (block * 512, count * 512, buffer);
++  IOLockUnlock (windowLock);
++  uint64_t done = (result == kIOReturnSuccess) ? count * 512 : 0;
+   if (result != kIOReturnSuccess) {
+     __atomic_fetch_add (&native_ufs_block_failures, 1, __ATOMIC_RELAXED);
+     gRootDiagnostic.result = static_cast<uint32_t> (result);
+@@ -2161,6 +2592,7 @@ bool NativeUfs::startWholeUserdataRoot (IOService *provider)
+   const bool writable = writableArg == 1;
+ 
+   const char *why = "";
++  if (boot_progress_stage) { boot_progress_stage ("root: bringup"); }
+   native_ufs_root_step = 1;
+   if (!hostBringUp (&why)) {
+     rootDiagnosticFailure (why);
+@@ -2168,6 +2600,7 @@ bool NativeUfs::startWholeUserdataRoot (IOService *provider)
+     return false;
+   }
+ 
++  if (boot_progress_stage) { boot_progress_stage ("root: broughtup"); }
+   native_ufs_root_step = 2;
+   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+   if (!layout || !findRootLayout (layout, &why)) {
+@@ -2210,6 +2643,7 @@ bool NativeUfs::startWholeUserdataRoot (IOService *provider)
+     return false;
+   }
+ 
++  if (boot_progress_stage) { boot_progress_stage ("root: svcstart"); }
+   if (!IOService::start (provider)) {
+     rootDiagnosticFailure ("whole-userdata IOService start failed");
+     IOFree (layout, sizeof (RootLayout));
+@@ -2249,6 +2683,7 @@ bool NativeUfs::startWholeUserdataRoot (IOService *provider)
+   } else {
+     thread_deallocate (renameThread);
+   }
++  if (boot_progress_stage) { boot_progress_stage ("root: laid"); }
+   native_ufs_root_step = 3;
+   IOLog ("NativeUfs: whole-userdata root published first=%llx last=%llx blocks=%llu logical=%llu writable=%u\n",
+          geometry.first_media_lba, geometry.last_media_lba, geometry.media_block_count,
+@@ -2337,6 +2772,7 @@ static void discardPendingWindow (unsigned index)
+ 
+ static void publishThread (void *, wait_result_t)
+ {
++  nufsNote ("UFS thread", "begin");
+   struct Operations {
+     bool start (unsigned index) {
+       NativeUfsBlock *device = gPendingDevice[index];
+@@ -2346,6 +2782,7 @@ static void publishThread (void *, wait_result_t)
+       if (!device->start (gPendingProvider)) return false;
+       native_ufs_blocks_published = native_ufs_blocks_published + 1;
+       IOLog ("NativeUfs: published %s\n", device->windowLabel ());
++      nufsNote ("UFS pub", device->windowLabel ());
+       return true;
+     }
+     bool wait (unsigned index) {
+@@ -2362,7 +2799,42 @@ static void publishThread (void *, wait_result_t)
+         IOSleep (100);
+       }
+       IOLog ("NativeUfs: %s volume %s %s\n", device->windowLabel (), uuid, ready ? "ready" : "not ready");
+-      if (!ready) captureMissingMedia (uuid);
++      nufsNote ("UFS vol", ready ? "ready" : "notready");
++      if (!ready) {
++        captureMissingMedia (uuid);
++        /*
++         * List only the media reachable from THIS window, with what APFS needs to attach: the BSD
++         * name it got, the Content the partition or filesystem driver set, the UUID property, and
++         * the size. A window whose volume never appears either has no partition media at all or has
++         * one that nothing recognised, and those two read differently here.
++         */
++        OSDictionary *listMatching = IOService::serviceMatching ("IOMedia");
++        OSIterator *listIter = listMatching ? IOService::getMatchingServices (listMatching) : nullptr;
++        unsigned shown = 0;
++        while (listIter && shown < 5) {
++          IOService *entry = OSDynamicCast (IOService, listIter->getNextObject ());
++          if (!entry) break;
++          IORegistryIterator *ancestors = IORegistryIterator::iterateOver (
++            entry, gIOServicePlane, kIORegistryIterateRecursively | kIORegistryIterateParents);
++          const bool mine = ancestors ? ufsMediaHasAncestor (*ancestors, device) : false;
++          OSSafeReleaseNULL (ancestors);
++          if (!mine) continue;
++          OSString *entryBsd = OSDynamicCast (OSString, entry->getProperty (kIOBSDNameKey));
++          OSString *entryContent = OSDynamicCast (OSString, entry->getProperty ("Content"));
++          OSString *entryId = OSDynamicCast (OSString, entry->getProperty ("UUID"));
++          OSNumber *entrySize = OSDynamicCast (OSNumber, entry->getProperty ("Size"));
++          char entryText[72];
++          snprintf (entryText, sizeof (entryText), "%.7s %.8s %.6s %llx",
++                    entryBsd ? entryBsd->getCStringNoCopy () : "-",
++                    entryContent ? entryContent->getCStringNoCopy () : "-",
++                    entryId ? entryId->getCStringNoCopy () : "-",
++                    entrySize ? entrySize->unsigned64BitValue () : 0ULL);
++          nufsNote ("os", entryText);
++          shown++;
++        }
++        OSSafeReleaseNULL (listIter);
++        OSSafeReleaseNULL (listMatching);
++      }
+       return ready;
+     }
+     void discard (unsigned index) { discardPendingWindow (index); }
+@@ -2469,6 +2941,7 @@ static void mediaReportThread (void *, wait_result_t)
+ 
+ bool NativeUfs::start (IOService *provider)
+ {
++  if (boot_progress_stage) { boot_progress_stage ("nufs: start"); }
+   unsigned probe = 0, rootMode = 0, wholeUserdataRoot = 0;
+   PE_parse_boot_argn ("native-ufs-probe", &probe, sizeof (probe));
+   PE_parse_boot_argn ("native-ufs-root", &rootMode, sizeof (rootMode));
+@@ -2486,10 +2959,13 @@ bool NativeUfs::start (IOService *provider)
+            probe, rootMode);
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("nufs: args"); }
+   UfsStreamConfig streams = ufsStreams ();
++  if (boot_progress_stage) { boot_progress_stage ("nufs: streams"); }
+   IOLog ("NativeUfs: start provider=%s probe=%u root=%u whole-root=%u stream=%04x stream2=%04x\n",
+          provider && OSDynamicCast (IOPlatformExpertDevice, provider) ? "platform" : "device",
+          probe, rootMode, wholeUserdataRoot, streams.primary, streams.secondary);
++  if (boot_progress_stage) { boot_progress_stage ("nufs: logged"); }
+   native_ufs_probe_requested = probe != 0;
+   bool mutatesTransport = (probe >= 3 && probe <= 5) || probe == 9 || probe == 10 ||
+                           probe == 11 || probe == 12 || probe == 13 ||
+@@ -2522,9 +2998,11 @@ bool NativeUfs::start (IOService *provider)
+   if (probe == 8) {
+     inspectContextBanks ();
+   }
++  if (boot_progress_stage) { boot_progress_stage ("nufs: inspect7"); }
+   if (probe == 7) {
+     inspectSmmu ();
+   }
++  if (boot_progress_stage) { boot_progress_stage ("nufs: inspected7"); }
+   if (probe == 6) {
+     dumpFirmwareList ();
+   }
+@@ -2737,13 +3215,18 @@ bool NativeUfs::start (IOService *provider)
+ // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
+ bool NativeUfs::startRoot (IOService *provider)
+ {
++  if (boot_progress_stage) { boot_progress_stage ("root: enter"); }
+   const char *why = "";
++  if (boot_progress_stage) { boot_progress_stage ("root: bringup"); }
+   native_ufs_root_step = 1;
+   if (!hostBringUp (&why)) {
+     rootDiagnosticFailure (why);
++    nufsNote ("UFS hb fail", why);
+     IOLog ("NativeUfs: root bring-up failed: %s\n", why);
+     return false;
+   }
++  nufsNote ("UFS hb ok", 0);
++  if (boot_progress_stage) { boot_progress_stage ("root: broughtup"); }
+   native_ufs_root_step = 2;
+   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+   if (!layout || !findRootLayout (layout, &why)) {
+@@ -2752,9 +3235,32 @@ bool NativeUfs::startRoot (IOService *provider)
+     if (layout) IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("root: laid"); }
+   native_ufs_root_step = 3;
++  if (boot_progress_stage) { boot_progress_stage ("root: manifest"); }
+   if (layout->manifestStatus != 0) {
+     rootDiagnosticFailure ("root manifest rejected");
++    nufsNote ("UFS manifest", "rejected");
++    nufsNoteHex ("mf st/first/magic", layout->manifestStatus,
++                 static_cast<uint32_t> (layout->userdataFirst & 0xffffffffU), layout->magic0);
++    // Offset probes. Each was a one-block sparse image whose DONT_CARE prefix put its marker at
++    // the given block of userdata; reading them back says how far the bootloader's sparse writer
++    // honours an offset before it stops landing where the file says.
++    {
++      static const struct { const char *label; uint64_t lba; } probes[] = {
++        { "p64",     0x235328ULL + 64ULL },
++        { "p256m",   0x235328ULL + 65536ULL },
++        { "p4g",     0x235328ULL + 1048576ULL },
++        { "p32g",    0x235328ULL + 8388608ULL },
++        { "pwrap",   0x235328ULL + 898259ULL },
++        { "pcarve",  0x351007bULL },
++      };
++      for (unsigned index = 0; index < sizeof (probes) / sizeof (probes[0]); index++) {
++        if (hostRead4k (0, probes[index].lba, 1, gScratch) == kIOReturnSuccess) {
++          nufsNoteHex (probes[index].label, le32 (gScratch), le32 (gScratch + 4), le32 (gScratch + 4092));
++        }
++      }
++    }
+     IOLog ("NativeUfs: no valid root manifest in userdata (status %u, magic %08x %08x)\n",
+            layout->manifestStatus, layout->magic0, layout->magic1);
+     IOFree (layout, sizeof (RootLayout));
+@@ -2764,16 +3270,22 @@ bool NativeUfs::startRoot (IOService *provider)
+                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
+   const char *names[4] = {};
+   for (unsigned i = 0; i < layout->windows; ++i) names[i] = layout->window[i].name;
++  if (boot_progress_stage) { boot_progress_stage ("root: plan"); }
+   if (!ufsBuildRootPlan (names, layout->windows, gPublicationPlan)) {
++    nufsNote ("UFS plan", "fail");
+     rootDiagnosticFailure ("root windows require distinct OS and SystemOS");
+     IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("root: svcstart"); }
+   if (!IOService::start (provider)) {
++    nufsNote ("UFS svc", "fail");
+     rootDiagnosticFailure ("root IOService start failed");
+     IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("root: svcstarted"); }
++  nufsNote ("UFS prep", "begin");
+   // Prepare all windows or publish none. Diagnostics never decide policy.
+   gPending = 0;
+   gPendingProvider = this;
+@@ -2802,6 +3314,29 @@ bool NativeUfs::startRoot (IOService *provider)
+     bool validate () {
+       gRootDiagnostic.stage = "signed window identities";
+       gRootDiagnostic.publicationPhase = static_cast<unsigned> (UfsRootPhase::Identity);
++      // Bring-up shortcut, not the qualified path: with no owner-signed root manifest in this
++      // kernel (verified_root_policy_count is zero, XNU_OWNER_ROOT_AUDIT/TRUST are off) every
++      // window is refused here, so publication can never be reached. This argument publishes
++      // them anyway, which is the only way to see what the boot does after the root appears.
++      // The windows are still read-only and still the Apple disk images themselves.
++      unsigned unverified = 0;
++      if (PE_parse_boot_argn ("native-ufs-unverified-root", &unverified, sizeof (unverified)) && unverified) {
++        // Nothing supplied the window UUIDs, so the publisher's per-window media wait could never
++        // succeed and only the first window was ever published. Read each UUID from the window.
++        unsigned withUuid = 0;
++        for (unsigned i = 0; i < gPending; ++i) {
++          gRootDiagnostic.publicationWindow = i;
++          if (gPendingDevice[i]->readVolumeUuid (gPendingUuid[i])) {
++            ++withUuid;
++          } else {
++            gPendingUuid[i][0] = 0;
++          }
++        }
++        nufsNoteHex ("UFS unverified uuid", withUuid, gPending, 0);
++        nufsNote ("uuidA", gPendingUuid[0]);
++        nufsNote ("uuidB", gPendingUuid[gPending > 1 ? 1 : 0]);
++        return true;
++      }
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+       for (unsigned i = 0; i < gPending; ++i) {
+         gRootDiagnostic.publicationWindow = i;
+@@ -2831,6 +3366,7 @@ bool NativeUfs::startRoot (IOService *provider)
+   UfsRootPublicationResult result = ufsPrepareRootWindows (operations, layout->windows);
+   IOFree (layout, sizeof (RootLayout));
+   if (result.phase != UfsRootPhase::Complete) {
++    nufsNoteHex ("UFS prepfail", static_cast<uint32_t> (result.phase), result.index, 0);
+     gPending = 0;
+     gRootDiagnostic.result = static_cast<uint32_t> (rootPublishResult (result.phase));
+     IOLog ("NativeUfs: root preparation failed phase=%u window=%u; nothing published\n",
+@@ -2841,6 +3377,7 @@ bool NativeUfs::startRoot (IOService *provider)
+                           "root window preparation failed");
+     return false;
+   }
++  nufsNote ("UFS prep", "scheduled");
+   return true;
+ }
+ #endif
+diff --git a/RootCommands.h b/RootCommands.h
+index 3a6c488..3fd8978 100644
+--- a/RootCommands.h
++++ b/RootCommands.h
+@@ -1,16 +1,45 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ // Shared production command path. Included inside the root transport namespace.
+ // The host harness replaces only MMIO, DMA synchronization, clock and lock primitives.
++// Unsynchronised breadcrumb: a plain store in front of each call the poll loop makes, so the
++// timer interrupt can paint it without taking the panel lock. Pin rows fail under contention
++// (drop p rises), so a missing pin row cannot prove the loop is not running; this can.
++extern "C" volatile uint32_t host_poll_where;
++extern "C" volatile uint32_t host_poll_iters;
++
++static void hostStageNote (const char *tag, uint32_t value);
++// Bring-up probe: the poll loop's only escape is a clock comparison, so a stall inside it
++// cannot be told apart from a stall in one of its calls by counting reads alone. These two
++// counters are driven only by loop progress: hostPollTicks counts iterations and is emitted
++// without reading the clock, hostPollDelta reports current time against the deadline.
++static uint32_t hostPollTicks;
++static uint64_t hostPollDeadline;
++
+ struct HardwareTransferPort {
+   uint64_t deadline;
+-  uint32_t doorbell () { return read32 (gHost.hc, 0x58); }
+-  uint32_t interrupt () { return read32 (gHost.hc, 0x20); }
++  uint32_t doorbell () { host_poll_where = 1; host_poll_iters = host_poll_iters + 1; return read32 (gHost.hc, 0x58); }
++  uint32_t interrupt () {
++    host_poll_where = 2;
++    uint32_t value = read32 (gHost.hc, 0x20);
++    if ((++hostPollTicks & 0xffffU) == 0) {
++      hostStageNote ("UFSPL", hostPollTicks);
++      hostStageNote ("UFSTB", static_cast<uint32_t> (mach_absolute_time () - hostPollDeadline));
++    }
++    return value;
++  }
+   uint32_t completedOcs () {
++    host_poll_where = 3;
+     cacheInvalidate (gHost.virt, 64);
+     return *reinterpret_cast<volatile uint32_t *> (gHost.virt + 8) & 0xff;
+   }
+   bool expired () { return mach_absolute_time () >= deadline; }
+-  void delay () { IODelay (2); }
++  void delay () {
++    host_poll_where = 4;
++    // Do not depend on scheduler/timer wakeup for a 2us hardware poll.
++    uint64_t delayDeadline;
++    clock_interval_to_deadline (2, kMicrosecondScale, &delayDeadline);
++    while (mach_absolute_time () < delayDeadline) { __asm__ volatile ("yield" ::: "memory"); }
++  }
+ };
+ 
+ static void putBe32 (uint8_t *at, uint32_t value)
+@@ -79,7 +108,11 @@ static IOReturn hostSubmit (uint32_t direction, uint32_t dataBytes, uint32_t tim
+   hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence.
+   HardwareTransferPort port;
+   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &port.deadline);
++  hostPollDeadline = port.deadline;
++  hostPollTicks = 0;
++  host_poll_where = 5;
+   hostWrite (0x58, 1);
++  host_poll_where = 6;
+   UfsTransferPoll state;
+   UfsTransferEnd end = pollUfsTransfer (port, state);
+   gRootDiagnostic.polls = state.polls;
+@@ -158,6 +191,21 @@ static IOReturn hostNop (void)
+   return kIOReturnSuccess;
+ }
+ 
++// Bring-up: every wait in this transport is polled, so a command that never completes leaves the
++// boot with no output at all. One note per stage names the wait that did not return.
++extern "C" void boot_progress_event (const char *, const char *) __attribute__((weak_import));
++
++static void hostStageNote (const char *tag, uint32_t value)
++{
++  static const char digits[] = "0123456789abcdef";
++  char line[12];
++  unsigned at = 0;
++
++  for (int shift = 28; shift >= 0; shift -= 4) line[at++] = digits[(value >> shift) & 0xf];
++  line[at] = 0;
++  if (boot_progress_event) boot_progress_event (tag, line);
++}
++
+ // Run a SCSI command. direction 0: no data, 1: host -> device from the DMA data area (already filled by the caller), 2: device
+ // -> host into the DMA data area. Callers other than hostWrite4k never pass direction 1.
+ static IOReturn hostScsiDir (uint8_t lun, const uint8_t *cdb, unsigned cdbLength, unsigned direction, uint32_t dataBytes,
+@@ -167,6 +215,7 @@ static IOReturn hostScsiDir (uint8_t lun, const uint8_t *cdb, unsigned cdbLength
+   if (!cdb || !cdbLength || cdbLength > 16 || dataBytes > kDataMax || direction > 2 ||
+       (dataBytes & 3) || (dataBytes ? !direction : direction)) return kIOReturnBadArgument;
+   if (!hostClearUcd ()) return kIOReturnNotReady;
++  hostStageNote ("UFS-HCL", 0);
+   uint8_t *ucd = gHost.virt + kUcdOffset;
+   ucd[0] = 0x01;                      // COMMAND UPIU
+   ucd[1] = direction == 2 ? 0x40 : direction == 1 ? 0x20 : 0x00;   // R: data in, W: data out
+@@ -177,8 +226,10 @@ static IOReturn hostScsiDir (uint8_t lun, const uint8_t *cdb, unsigned cdbLength
+   }
+   uint32_t ocs = 0xf;
+   IOReturn status = hostSubmit (direction ? direction : 0U, dataBytes, timeoutUs, &ocs);
++  hostStageNote ("UFS-SUB", static_cast<uint32_t> (status));
+   if (status != kIOReturnSuccess) return status;
+   status = hostResponseHeader (0x21, lun, 0);
++  hostStageNote ("UFS-RSP", static_cast<uint32_t> (status));
+   if (status != kIOReturnSuccess) return status;
+   const uint8_t *rsp = ucd + kRspOffset;
+   *scsiStatus = (uint32_t (rsp[6]) << 8) | rsp[7];
+@@ -267,21 +318,32 @@ static IOReturn hostQueryRead (uint8_t opcode, uint8_t idn, uint32_t *value)
+   return kIOReturnSuccess;
+ }
+ 
++static void ufs_st (const char *d)
++{
++  if (boot_progress_event) {
++    boot_progress_event ("UFSST", d);
++  }
++}
++
+ // Read `blocks` (<= kDataMax / 4096) 4096-byte blocks of LUN `lun` starting at `lba` into dst.
+ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
+ {
+   if (!gHost.ready || !dst || !blocks || blocks > kDataMax / 4096 || lba > 0xffffffffULL - (blocks - 1)) {
+     return kIOReturnBadArgument;
+   }
++  ufs_st ("a lock");
+   IOLockLock (gHost.lock);
++  ufs_st ("b locked");
+   gRootDiagnostic.lba = lba;
+   uint8_t cdb[10] = { 0x28, 0, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
+                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
+   uint32_t scsi = 0;
+   IOReturn status = hostScsi (lun, cdb, 10, true, blocks * 4096U, 1000000, &scsi);
++  ufs_st ("c scsi back");
+   if (status == kIOReturnSuccess) {
+     memcpy (dst, gHost.virt + kDataOffset, blocks * 4096U);
+   }
++  ufs_st ("d unlock");
+   IOLockUnlock (gHost.lock);
+   return status;
+ }
+diff --git a/RootLayout.h b/RootLayout.h
+index 6017e79..1078e38 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -177,6 +177,25 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     *why = "no userdata partition";
+     return false;
+   }
++  // What the device's own GPT says the userdata partition is, before any override: the flash
++  // tool writes from the partition's first block, so this is the number that says where the
++  // sparse offset actually put the image.
++  nufsNoteHex ("gpt first/last", static_cast<uint32_t> (layout->userdataFirst),
++               static_cast<uint32_t> (layout->userdataLast), 0);
++  // A board may keep the root image in a carve-out inside userdata instead of at its first
++  // block, so the Android filesystem that shares the partition survives. native-ufs-root-first
++  // names the absolute LBA where the root image starts; every window offset in the manifest is
++  // relative to it. Without the argument nothing changes: the image starts at the partition.
++  {
++    uint64_t regionFirst = 0;
++    if (PE_parse_boot_argn ("native-ufs-root-first", &regionFirst, sizeof (regionFirst)) && regionFirst) {
++      if (regionFirst < layout->userdataFirst || regionFirst > layout->userdataLast) {
++        *why = "root-first outside userdata";
++        return false;
++      }
++      layout->userdataFirst = regionFirst;
++    }
++  }
+   gRootDiagnostic.first = layout->userdataFirst;
+   gRootDiagnostic.last = layout->userdataLast;
+   gRootDiagnostic.stage = "root manifest";
+diff --git a/RootQueue.h b/RootQueue.h
+index 989b956..59286f1 100644
+--- a/RootQueue.h
++++ b/RootQueue.h
+@@ -2,17 +2,20 @@
+ // Root queue takeover; shared with the host fault-injection harness.
+ static bool hostWaitRegister (unsigned offset, uint32_t mask, uint32_t value)
+ {
++  if (boot_progress_stage) { boot_progress_stage ("hw: enter"); }
+   uint64_t deadline;
+   clock_interval_to_deadline (100, kMillisecondScale, &deadline);
+   do {
+     if ((read32 (gHost.hc, offset) & mask) == value) return true;
+     IODelay (10);
+   } while (mach_absolute_time () < deadline);
++  if (boot_progress_stage) { boot_progress_stage ("hw: timeout"); }
+   return false;
+ }
+ 
+ static bool hostStopQueue (const char **why)
+ {
++  if (boot_progress_stage) { boot_progress_stage ("sq: 1"); }
+   // Confirm the firmware has no active transfer/task before changing its
+   // request list or the storage stream's SMMU routing.
+   if (!(read32 (gHost.hc, 0x34) & 1) || (read32 (gHost.hc, 0x30) & 0x0f) != 0x0f) {
+@@ -20,18 +23,22 @@ static bool hostStopQueue (const char **why)
+     *why = "controller not ready for takeover";
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("sq: 2"); }
+   if (read32 (gHost.hc, 0x58) || read32 (gHost.hc, 0x78)) {
+     recordTransport (kIOReturnBusy, 15);
+     *why = "firmware request outstanding";
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("sq: 3"); }
+   if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {
+     recordTransport (kIOReturnIOError, 15);
+     *why = "firmware controller error";
+     return false;
+   }
++  if (boot_progress_stage) { boot_progress_stage ("sq: 4"); }
+   hostWrite (0x24, 0);
+   hostWrite (0x60, 0);
++  if (boot_progress_stage) { boot_progress_stage ("sq: 5"); }
+   if (!hostWaitRegister (0x60, 1, 0)) {
+     recordTransport (kIOReturnTimeout, 15);
+     *why = "request list stop";

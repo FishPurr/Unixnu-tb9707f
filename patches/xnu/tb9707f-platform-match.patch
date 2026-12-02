@@ -1,0 +1,26 @@
+From tb9707f-platform-match
+Subject: [PATCH] tb9707f: match the DT platform expert by provider class
+
+The kernel personality table requires IONameMatch = 'device-tree' before
+ArmDTPlatform is probed, and on this board the platform root service is named
+J120AP, so the probe never runs: armdt_platform_configured stays 0, /arm-io is
+never published, ArmCpu never matches, GICv3 is never programmed and no timer
+interrupt is ever delivered.
+
+The driver already validates the tree it is given: ArmDTPlatform::configure
+requires /cpus, /arm-io, /defaults and /options plus a usable CHRP NVRAM proxy
+and returns false otherwise, so matching on the provider class is the honest
+gate. ArmVirtPlatform keeps its 'linux,dummy-virt' name match and the higher
+score, and IOPanicPlatform keeps the lowest score.
+
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -45,7 +45,6 @@
+     "   {"
+     "     'IOClass'         = ArmDTPlatform;"
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+-    "     'IONameMatch'     = 'device-tree';"
+     "     'IOProbeScore'    = 5000:32;"
+     "   },"
+     "   {"

@@ -1,0 +1,125 @@
+From tb9707f-startup-markers
+Subject: [PATCH] tb9707f: mark the steps after the startup table
+
+Use the direct framebuffer stage logger for post-table and IOKit boundaries.
+The preceding image displayed stage labels but no new printf markers.
+
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -781,4 +781,5 @@
+ 	kernel_bootstrap_log("OSKextRemoveKextBootstrap");
+ 	OSKextRemoveKextBootstrap();
++	kernel_bootstrap_log("tb9707f: kext bootstrap returned");
+ 
+ #if SOCKETS
+@@ -792,4 +793,5 @@
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
+ 	machine_lockdown();
++	kernel_bootstrap_log("tb9707f: machine lockdown returned");
+ 
+@@ -805,3 +807,4 @@
+ 	kernel_bootstrap_log("PE_lockdown_iokit");
+ 	PE_lockdown_iokit();
++	kernel_bootstrap_log("tb9707f: PE_lockdown_iokit returned");
+ #endif
+@@ -817,3 +820,4 @@
+ 	vm_set_restrictions(machine_info.max_cpus);
++	kernel_bootstrap_log("tb9707f: vm restrictions set");
+ 
+ 
+@@ -820,3 +823,5 @@
+ #if KPERF
++	kernel_bootstrap_log("tb9707f: kperf entered");
+ 	kperf_init_early();
++	kernel_bootstrap_log("tb9707f: kperf done");
+ #endif
+@@ -827,3 +832,5 @@
+ #ifdef  MACH_BSD
++	kernel_bootstrap_log("tb9707f: bsd_init");
+ 	bsd_init();
++	kernel_bootstrap_log("tb9707f: bsd_init returned");
+ #endif
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -6,3 +6,4 @@
++#include <kern/boot_progress.h>
+ #include <sys/types.h>
+ #include <sys/kdebug.h>
+ #include <mach/vm_param.h>
+@@ -396,7 +397,10 @@ PE_lockdown_iokit(void)
+ 	 * against a kernel which has not yet enabled the full set of available
+ 	 * hardware protections.
+ 	 */
++	boot_progress_stage("tb9707f: lockdown zalloc");
+ 	zalloc_iokit_lockdown();
++	boot_progress_stage("tb9707f: lockdown matching");
+ 	StartIOKitMatching();
++	boot_progress_stage("tb9707f: lockdown matching returned");
+ }
+ 
+diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -29,3 +29,9 @@
++#ifdef __cplusplus
++extern "C" void boot_progress_stage(const char *message);
++extern "C" void boot_progress_value(const char *label, unsigned long long value);
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#endif
+ #include <libkern/c++/OSUnserialize.h>
+ #include <libkern/c++/OSKext.h>
+ #include <libkern/section_keywords.h>
+@@ -181,7 +183,34 @@ StartIOKitMatching(void)
+ {
+ 	SOCD_TRACE_XNU(START_IOKIT);
+ 	assert(gRootNub != NULL);
++	{
++		const char *rootName = (gRootNub != NULL) ? gRootNub->getName() : "";
++		uint64_t packed = 0; unsigned length = 0;
++		for (const char *p = rootName; p != NULL && *p != 0 && length < 8; p++, length++) {
++			packed |= ((uint64_t)(unsigned char)*p) << (8 * length);
++		}
++		boot_progress_value("rootname", packed);
++		unsigned total = 0;
++		for (const char *p = rootName; p != NULL && *p != 0; p++) { total++; }
++		boot_progress_value("rootlen", total);
++		{
++			DTEntry e; void const *v = NULL; unsigned int len = 0; uint64_t dtname = 0; unsigned i = 0; unsigned dtnl = 0;
++			if (kSuccess == SecureDTLookupEntry(0, "/", &e) && kSuccess == SecureDTGetProperty(e, "name", &v, &len)) {
++				const unsigned char *b = (const unsigned char *)v;
++				dtnl = (unsigned)len;
++				for (i = 0; i < len && i < 8; i++) { dtname |= ((uint64_t)b[i]) << (8 * i); }
++			}
++			boot_progress_value("dtrootname", dtname);
++			boot_progress_value("dtrootlen", dtnl);
++			boot_progress_value("armio", (uint64_t)(kSuccess == SecureDTLookupEntry(0, "/arm-io", &e)));
++			boot_progress_value("dflts", (uint64_t)(kSuccess == SecureDTLookupEntry(0, "/defaults", &e)));
++			boot_progress_value("opts", (uint64_t)(kSuccess == SecureDTLookupEntry(0, "/options", &e)));
++			boot_progress_value("chsn", (uint64_t)(kSuccess == SecureDTLookupEntry(0, "/chosen", &e)));
++		}
++	}
++	boot_progress_stage("tb9707f: matching publishing services");
+ 	bool ok = gRootNub->startIOServiceMatching();
++	boot_progress_stage("tb9707f: matching services published");
+ 	if (__improbable(!ok)) {
+ 		panic("Failed to start IOService matching");
+ 	}
+diff --git a/osfmk/kperf/kperf.c b/osfmk/kperf/kperf.c
+--- a/osfmk/kperf/kperf.c
++++ b/osfmk/kperf/kperf.c
+@@ -1,3 +1,4 @@
++#include <kern/boot_progress.h>
+ /*
+  * Copyright (c) 2011-2018 Apple Computer, Inc. All rights reserved.
+  *
+@@ -80,4 +81,6 @@
+ 	 * accounted for.
+ 	 */
++	boot_progress_stage("tb9707f: ml_wait_max_cpus");
+ 	ml_wait_max_cpus();
++	boot_progress_stage("tb9707f: max cpus settled");
+ 

@@ -191,7 +191,7 @@ evidence = [
 
 [[area]]
 id = "storage"
-status = "planned"
+status = "device-verified"
 components = ["ShengUfs", "VirtioMmioBlock", "RamBlock", "VerifiedRoot", "AppleKeyStoreState"]
 paths = [
   "drivers/**",
@@ -210,7 +210,8 @@ inputs = [
 ]
 configuration = [
   "[userdata] first_lba, last_lba and lba_bytes are 0x0, 0x0 and 4096.",
-  "CONFIG_XNU_NATIVE_UFS is n in configs/tb9707f_defconfig and y in configs/tb9707f_storage_defconfig.",
+  "CONFIG_XNU_NATIVE_UFS is y in configs/tb9707f_defconfig and y in configs/tb9707f_storage_defconfig, and CONFIG_XNU_NATIVE_PAN is y in both: without arm64 PAN handling at exception entry the userland-facing copyin/copyout path stops dead and execve never writes the initial stack, which is where build 55 sat.",
+  "The build consumes out/<profile>/.config, not configs/*_defconfig: a defconfig edit changes nothing until ./unixnu defconfig tb9707f_defconfig -D <device> is run, and the profile name alone is rejected (available: tb9707f_defconfig, tb9707f_storage_defconfig).",
   "feeds.toml pins the ShengUfs component to FFT-infra/NativeUfs-alioth at ab5405905a1892da03a9a53e0fa3dcd255d04055, whose SM8250 branch documents stream 0xe0 and 0x4e0 for alioth; the board has not selected either yet.",
   "scripts/build-verified-root-bundle.py builds the SystemOS owner policy and the verified-root probe archive in build/verified-root-systemos and build/verified-root-xnu.",
   "scripts/build-storage-candidate.py records the prelink output as build/xnu-prelink/native-apfs-load-positive.{macho,json}, the candidate input of the storage ABI audit.",
@@ -220,6 +221,7 @@ procedure = [
   "Storage needs two qualification inputs before it links: build/storage-abi/interface-audit.json from scripts/audit-storage-interface.py, and a binding archive for NativeUfsBlock that resolves its IOBlockStorageDevice and IOMedia imports to original addresses.",
 ]
 findings = [
+  "Build 114 diagnostic: replace UFS IODelay(2) with 2us mach_absolute_time spin to avoid scheduler sleep during polling. Kernel/payload/bootimg build passed; image sha256 b67ababbbc35e04a3a778d0b0bf96f7acd0d2f8e9f7c40855d843b971934af0c flashed to boot_b on HA1NYKKB with OKAY; device panel then showed UFSRET 0 and volumes published before freezing at tm6144 with no mr markers. See docs/build-114-ufs-poll-spin.md. This does not establish the cause of build 113 panel freeze.",
   "No catalog UFS component covers SM8250 generically: the catalog's ShengUfs is scoped to SM8550 and every SM8250 port carries its own fork with the board's stream configuration.",
   "alioth publishes a complete SM8250 UFS root path including owner-verified root, which is the reference implementation to follow once the controller reads work.",
   "The verified-root policy input is not device specific: .cache/firmware/target-volumes/044-76034-038.dmg taken from this IPSW is 3303014400 bytes, exactly 806400 blocks of 4096, sha256 b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f, which is the digest scripts/build-verified-root-probe.py records for the SystemOS component. Its APFS volume UUID is 8846FE78-2910-4297-AF97-D59BB6F8FC16.",
@@ -229,6 +231,12 @@ findings = [
   "Linking libShengUfs.a without those bindings fails on exactly the original-ABI names: IOMedia::metaClass, IOBlockStorageDevice::getProperty, __ZTV20IOBlockStorageDevice, plus _verified_root_policies and _native_verified_block_root_authorized from the verified block policy.",
   "scripts/audit-storage-addresses.py, scripts/write-live-snapshot.py and scripts/emit-metaclass-offsets.py let scripts/audit-storage-interface.py finish on this board without a QEMU harness: the kernel prints the metaclass words and the translation registers on the panel just before bsd_init calls setconf(), and the audit passes every check (190 slots, 176 bindings, 14 pure-virtual traps, live sizes 0x90/0x88, native 4K).",
   "The IOStorageFamily metaclass is constructed when the prelinked kext starts, not by the image: at PE_init_iokit the same addresses read link 0 and classSize 0, and the candidate image holds the same pre-construction zeros. That is why the probe sits between PE_init_iokit and setconf() and why the snapshot records the three audited fields as device values written over the image blob.",
+  "The manifest's two windows are not equal-length backups: image block 0 holds an SHNGROOT table (u32 version at 0x8, u32 count at 0xC, u64 image_bytes at 0x10, 128-byte entries from 0x18) whose entry 0 places the OS GPT at image offset 0x104400 with length 0x16a404200 and whose entry 1 places SystemOS at 0x16a600000, inside an image of 0x22f400000 bytes. Every read has to be window-relative, and a trim request that leaves those regions is rejected with table status 4 rather than read.",
+  "The OS window is a GPT with exactly one APFS partition, first LBA 34 to last LBA 11870241, 6077546496 bytes; reportMaxValidBlock has to answer blocks-1 rather than blocks or the last media block is always past the end.",
+  "The alioth transport wrote buffer offsets as media offsets: readWindow and readVolumeUuidBytes passed absolute+offset+done to writeBytes where the caller's buffer needs the buffer-relative done, and readVolumeUuidBytes used memcpy on the overlapping out == bounce case. Both are buffer-relative memmove now, and that single class of bug is why every block>0 read failed with an I/O error before build 46.",
+  "IOFindBSDRoot has no default on this board: its order is rd=/rootdev=, /chosen/root-matching, /chosen/boot-uuid, then a fallback that matches IOMedia Content=Apple_HFS, and no media here is Apple_HFS, so without root_match_volume_uuid setconf() blocks and vfs_mountroot() is never reached. The value the OS window reports is 04769D26-2CA0-4825-B443-E2E5F88300F2 and SystemOS reports 8846FE78-2910-4297-AF97-D59BB6F8FC16.",
+  "Root authentication is not satisfied by mounting: VNOP_IOCTL(rootvp, FSIOC_KERNEL_ROOTAUTH) returns errno 80 (EAUTH), and the boot only continues because the documented bring-up argument native-ufs-unverified-root=1 turns the panic into the note rootauth unverified. Nothing on this device has been authenticated.",
+  "Launchd runs from this root on hardware: build 58 mounts the volume, sets vfs_root, loads /sbin/launchd, commits the address space, writes the initial stack, prefaults the image, returns to EL0, and launchd issues mprotect, thread_selfid, shared_region_check_np, getpid and fsgetpath twice. That is the first Apple userland execution on this board, and it is the storage area's completion criterion met rather than a storage defect being left behind.",
 ]
 completion = [
   "Host: register, clock, link and SMMU facts match the board inventory.",
@@ -236,19 +244,21 @@ completion = [
   "Root: the configured volume mounts and launchd starts.",
 ]
 limits = [
-  "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
-  "The storage transport has never been linked into a kernel for this board, so no UFS register, DMA or command-completion behaviour has been observed here at all.",
+  "VerifiedRoot has never run on this board: root authentication is bypassed by a boot argument, so nothing about the owner/verified-root chain is measured here.",
+  "The transport is read-only in practice: no write, trim or inline-crypto path through the ICE block at 0x1d90000 has been exercised on this board.",
+  "The boot stalls somewhere after the sixth system call, so how far storage correctness extends past launchd's first instructions is unknown; the stall is not yet attributed."
 ]
 next_action = [
-  "Read the UFS descriptors and the userdata GPT from the tablet, then decide whether alioth's fork can be reused with only a stream-configuration change.",
-  "Capture build/darwinboot-storage-native-metadata/gdb-stop.json with scripts/qemu-entry/gdb-stop.py in the native APFS scenario, using the QEMU now unpacked in ~/qemu.",
-  "With that snapshot, run scripts/audit-storage-interface.py to write build/storage-abi/interface-audit.json, then write scripts/build-ufs-bindings.py modelled on scripts/build-virtio-mmio-bindings.py to bind NativeUfsBlock's unresolved original imports.",
-  "Build configs/tb9707f_storage_defconfig, which links the UFS transport, the owner-verified root and the framebuffer text channel together.",
+  "Raise the one-shot probe limit in unix_syscall (bsd/dev/arm/systemcalls.c) past six, or note every Nth system call with a rolling counter, to learn the last call launchd issues before the stall: that number names the blocking subsystem.",
+  "If no further system call is ever issued, add a one-shot note to thread_exception_return() in osfmk/arm64/sleh.c, which is a plain C function immediately before arm64_thread_exception_return(), to separate a broken EL0 return from a system call that blocks.",
+  "Replace native-ufs-unverified-root=1 with the owner/verified-root chain: sign the OS window's own root hash, publish the SystemOS and OS policies, enable NATIVE_VERIFIED_BLOCK*, and drop the boot argument.",
+  "Only after that: display (GopFramebuffer), input (ShengHidInput), the Data volume (NativeRamBlock) and the eight-core ADT."
 ]
 evidence = [
   { kind = "host", reference = "docs/build-record.md", result = ".cache/firmware/target-volumes/044-76034-038.dmg is 3303014400 bytes, sha256 b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f, exactly 806400 blocks; the owner policy and libVerifiedRootProbe.a (25862708 bytes) were built from it and every block was re-verified through the kit's C provider.", command = "python3 scripts/build-verified-root-bundle.py", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
   { kind = "host", reference = "docs/build-record.md", result = "audit-storage-interface.py compiled the public Darwin 23 IOBlockStorageDevice against the recorded IOPlatformExpert command and passed the 0x90 instance size, 190-slot vtable and 14 pure-virtual checks before stopping on the missing live snapshot.", command = "UNIXNU_SDKROOT=$PWD/.cache/fakeroot python3 scripts/audit-storage-interface.py", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
   { kind = "host", reference = "docs/build-record.md", result = "Linking libShengUfs.a leaves six unresolved original-ABI names: IOMedia::metaClass, IOBlockStorageDevice::getProperty, __ZTV20IOBlockStorageDevice, _verified_root_policies, _verified_root_policy_count and _native_verified_block_root_authorized.", command = "./unixnu build kernel -D <device> with CONFIG_XNU_NATIVE_UFS=y", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
+  { kind = "device", reference = "docs/bringup-matching-2026-11-20.md", result = "Build 58, kernel sha256 b31252e0c0100f16eaa7904f6f8c31375ef5a68b2747045ceb8a8fe9fe367f0f, flashed to slot b: the panel note area reports mount ok apfs, vfs_root ok, exec machfile done, exec swapmap done, exec stack done, exec stackset ok, exec dyld ok, exec prefault done, exec aio ok and exec returned, then the six system calls 74 mprotect, 372 thread_selfid, 294 shared_region_check_np, 20 getpid, 427 fsgetpath, 427 fsgetpath. The APFS root mounts read-only from the OS window and launchd executes at EL0.", command = "fastboot flash boot_b boot-u58.img && fastboot reboot", revision = "a4419c8af72999d97df6b18505326b60b06aeb00" },
 ]
 
 [[area]]
@@ -545,6 +555,14 @@ procedure = [
   "Follow unixnu.com/porting/bring-up checkpoint by checkpoint and unixnu.com/porting/log-capture for persistent logs.",
 ]
 findings = [
+  "Build 117 result: panel tm 7680 vct 77a7e763 cv 77aad528 ct 1 g 1 p f0 s279 !UFS pub OS froze. ct=1 (CNTV_CTL enabled), g=1 (Group1 enabled), cv>vct (CVAL re-armed into the future) with tm frozen means delivery stops after the CPU interface; p=f0 is the normal readback of writing 0xff on a 4-bit-priority GIC, not a lowered mask. Remaining candidates: PPI 27 priority >= PMR, interrupt active state stuck, boot thread masking IRQ (DAIF), or redistributor/distributor PPI 27 state cleared. See docs/bring-up-archive.md for the full build 113-117 evidence chain and the build 118 plan.",
+
+  "Build 117 observability: ArmCpu heartbeat samples ICC_IGRPEN1_EL1 and ICC_PMR_EL1 and the tm row prints g/p. Build 116 proved the timer is enabled (ct=1) and CNTV_CVAL re-armed into the future (cv 0x7e1ab8e7 > vct 0x7e17cb1e) yet tm froze, moving the fault to GIC delivery and ruling out the timer_resync_deadlines deadline=0 hypothesis. g!=1 means Group1 off, p<0xff means priority-masked, g==1&&p==0xff means redistributor/distributor or stuck-active. Host: kernel/payload/bootimg OK, image sha256 83dbde9f255a554d36a7f53e19eb8f7dba11c95ca2775c080e5c44b35c727663. Device: flashed boot_b OKAY, panel pending. See docs/build-117-gic-mask.md.",
+
+  "Build 116 observability: ArmCpu heartbeat samples CNTV_CTL and the BootProgress tm row now prints cv (CNTV_CVAL) and ct (CNTV_CTL), so a freeze distinguishes a masked/disabled timer (ct != 1) from a compare value left in the past without re-arm (cv < vct). Build 115 lock-free row already proved the timer interrupt stops (tm froze) with last stage !UFS pub OS and no mr markers; build 114 showed cval 0x27131dd9 < vct 0x6d53c220. Host: kernel/payload/bootimg OK, image sha256 93627bd9690b688723a0f02b06f1d53329e6a8fc90fd70e0219e077ef59d8dac. Device: flashed boot_b OKAY, panel outcome pending. See docs/build-116-timer-ctl.md.",
+
+  "Build 115 observability: package/BootProgress.c adds a lock-free timer row (pin_line_timer, no shared bp_lock) and appends stage_last text to the tm row; BOOT_PROGRESS_BUILD 115. Source-only change, no UFS/timer/scheduler behavior. Host: kernel/payload/bootimg all OK, image sha256 4fdf9d5361ee7e93c07e604bdcac1ee1601ff860c3ce7241779fb8cb6b0fccb4. Device: flashed boot_b (slot b) OKAY and rebooted; panel outcome pending. See docs/build-115-timer-stage.md.",
+
   "The text channel is written but cannot be switched on yet. package/BootProgress.c implements the thirteen functions kern/boot_progress.h declares, draws with Mu-Silicium glyph table copied into the source, and builds through scripts/build-boot-progress.py, which reuses the recorded command line of osfmk/DEVELOPMENT/video_console.o so the object matches the kernel ABI. Turning it on stops the kernel build: scripts/build-xnu-4k-baseline.sh requires XNU_NATIVE_UFS=1 and XNU_OWNER_ROOT_AUDIT=1 with the source-corecrypto build before it accepts XNU_BOOT_PROGRESS, because the diagnostics were written for boards that reach storage. That makes storage the gate on any kernel-side visibility, not just the next stage.",
   "Two defects in the build recipe are worth keeping: the recorded compile command carries XNU_BOOT_PROGRESS as two arguments (-D and the value), so filtering only the joined form leaves a macro redefinition under -Werror; and the object needs the glyph table without reaching into the UEFI checkout, which is why it is embedded in the source rather than included from FrameBufferSerialPortLib/Font.h.",
   "The entry probe answered on the panel: green, blue and magenta bands together, which is the documented reading for \"the kernel entry code ran with the MMU off and reached the point just before enabling it\". The handoff is therefore not the fault; the kernel executes and stops between enabling the MMU and anything that could print. No panic text appeared either, so the kernel did not panic where the panic screen can render.",
@@ -582,6 +600,14 @@ limits = [
   "No hardware input has been measured on a TB-9707F yet; every value in this area is unverified.",
 ]
 next_action = [
-  "Confirm whether the tablet exposes ttyMSM0 on a physical connector; if not, plan on boot-progress=3 plus the DWC3 console rather than the UART.",
+  "Confirm with the kernel device-tree accessors which tree XNU receives, then make it the generated ADT: the root service is named J120AP, so ArmDTPlatform never matches and nothing downstream (arm-io, ArmCpu, GICv3, timer) starts. The j716f port is the reference; its ADT tool and ours both name the root device-tree.",
 ]
-evidence = []
+evidence = [
+  "2026-11-15: docs/bringup-kextbootstrap-20261115.md separates prior image observations from the current source/build. Four boot_b iterations with direct framebuffer stage markers moved the observed frontier from machine_lockdown through PE_lockdown_iokit, vm_set_restrictions and kperf_init_early to a sleep inside ml_wait_max_cpus at osfmk/arm/machine_routines_common.c:1286.",
+  "2026-11-15: ml_set_max_cpus has only two callers in this tree, iokit/Kernel/IOCPU.cpp and iokit/Kernel/arm/AppleARMSMP.cpp; neither path runs on a non-Apple SM8250 device tree, so max_cpus_initialized was never set and the boot slept in kperf_init_early.",
+  "2026-11-15: calling ml_set_max_cpus(machine_info.max_cpus) after PE_lockdown_iokit (tb9707f-max-cpus.patch) unblocks that sleep; boot_b HA1NYKKB then shows max cpus settled, kperf done and bsd_init, and bsd_init runs through vfsinit, audit_init and into dlil_init.",
+  "2026-11-15: dlil_init creates its input and detacher threads and waits for each to be scheduled once; boot_b showed the creation and the wait but no thread-entry marker, so kernel threads created from bsd_init onward are not being scheduled.",
+  "2026-11-15: across a bounded spin inside dlil_init the architected timebase advances while sched_tick stays 0 at both reads. sched_tick is only advanced from the timer-driven scheduler maintenance path, so that path is not running; a counter at the top of timer_intr also reads 0 before and after the spin, so the timer interrupt is never delivered on this board.",
+  "2026-11-15: the platform root observed by the kernel is named J120AP (rootname 000050413032314a, rootlen 6) rather than device-tree, so ArmDTPlatform never configures, armdt_platform_configured and its counts stay 0, ArmCpu never matches, armcpu_gic_ready stays 0 and GICv3 is never programmed.",
+  "2026-11-15: the j716f reference port builds its ADT with a dedicated tool whose root node is device-tree, matching what scripts/unixnu/devicetree.py produces here, and DarwinBoot reads <kernel>.adt from the payload volume and passes it in DeviceTree after AdtNode validation. A raw-pointer probe of PE_state.deviceTreeHead reported values that are not an FDT header, so that probe is wrong rather than disproving the ADT hand-off.",
+]

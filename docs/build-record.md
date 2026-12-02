@@ -1,5 +1,9 @@
 # Build record
 
+## Latest diagnostic iteration (2026-11-15)
+
+See `bringup-kextbootstrap-20261115.md` for the current patches, compiler failure and correction, and prior hardware observations. No stall inside OSKextRemoveKextBootstrap has yet been established.
+
 What has actually been run for this board, in the order the porting guide gives, with the
 outputs it produced. The build half is host evidence; the last section is what has run on
 the tablet itself.

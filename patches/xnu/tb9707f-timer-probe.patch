@@ -1,0 +1,23 @@
+From tb9707f-timer-probe
+Subject: [PATCH] tb9707f: count timer interrupts
+
+The dlil wait shows created kernel threads that never run while sched_tick stays
+put. sched_tick only moves from the timer-driven scheduler maintenance path, so
+the open question is whether the timer interrupt is delivered at all on this
+board. Count entries to timer_intr so a later probe can compare the count across
+a bounded spin.
+
+diff --git a/osfmk/arm/arm_timer.c b/osfmk/arm/arm_timer.c
+--- a/osfmk/arm/arm_timer.c
++++ b/osfmk/arm/arm_timer.c
+@@ -64,6 +64,10 @@
+  * XXX a better implementation would use a set of generic callouts and iterate over them
+  */
++/* Incremented by the timer ISR so a reader can tell delivery from scheduling. */
++volatile uint64_t tb9707f_timer_intrs;
++
+ void
+ timer_intr(__unused int inuser, __unused uint64_t iaddr)
+ {
++	tb9707f_timer_intrs++;
+ 	uint64_t        abstime, new_idle_timeout_ticks;

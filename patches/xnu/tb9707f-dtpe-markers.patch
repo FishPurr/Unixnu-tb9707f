@@ -1,0 +1,99 @@
+From tb9707f-dtpe-markers
+Subject: [PATCH] tb9707f: mark IODTPlatformExpert configure/processTopLevel phases
+
+With synchronous platform matching, ArmDTPlatform::configure now enters and
+prints armdt: base configure, then the BootProgress output stops inside
+IODTPlatformExpert::configure. These phase markers split super::configure,
+publishNVRAM, the CPU nub pass and the top-level nub pass so the exact hang
+point is visible on the panel.
+
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index d0149a6..35c90fb 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -42,6 +42,7 @@
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IOKitDiagnosticsUserClient.h>
+ #include <IOKit/IOUserServer.h>
++extern "C" void boot_progress_stage(const char *);
+ 
+ #include "IOKitKernelInternal.h"
+ 
+@@ -1617,11 +1618,13 @@ IODTPlatformExpert::probe( IOService * provider,
+ bool
+ IODTPlatformExpert::configure( IOService * provider )
+ {
++	boot_progress_stage("dtpe: super");
+ 	if (!super::configure( provider)) {
+ 		return false;
+ 	}
+-
++	boot_progress_stage("dtpe: toplevel");
+ 	processTopLevel( provider );
++	boot_progress_stage("dtpe: done");
+ 
+ 	return true;
+ }
+@@ -1650,6 +1653,7 @@ IODTPlatformExpert::createNubs( IOService * parent, OSIterator * iter )
+ 
+ 	if (iter) {
+ 		while ((next = (IORegistryEntry *) iter->getNextObject())) {
++			boot_progress_stage(next->getName() ? next->getName() : "?");
+ 			OSSafeReleaseNULL(nub);
+ 
+ 			if (NULL == (nub = createNub( next ))) {
+@@ -1657,10 +1661,13 @@ IODTPlatformExpert::createNubs( IOService * parent, OSIterator * iter )
+ 			}
+ 
+ 			nub->attach( parent );
++			boot_progress_stage("dtcn: att");
+ #if !defined(__x86_64__)
+ 			OSData *tmpData = (OSData *)next->getProperty("device_type");
+ 			if (tmpData == NULL) {
++				boot_progress_stage("dtcn: regA");
+ 				nub->registerService();
++				boot_progress_stage("dtcn: regAok");
+ 				continue;
+ 			}
+ 
+@@ -1698,6 +1705,7 @@ IODTPlatformExpert::createNubs( IOService * parent, OSIterator * iter )
+ #endif
+ 			nub->registerService();
+ 		}
++		boot_progress_stage("dtcn: exit");
+ 		OSSafeReleaseNULL(nub);
+ 		iter->release();
+ 	}
+@@ -1712,6 +1720,7 @@ IODTPlatformExpert::processTopLevel( IORegistryEntry * rootEntry )
+ 	IORegistryEntry *   next;
+ 	IORegistryEntry *   cpus;
+ 
++	boot_progress_stage("dtpt: enter");
+ 	// infanticide
+ 	kids = IODTFindMatchingEntries( rootEntry, 0, deleteList());
+ 	if (kids) {
+@@ -1721,19 +1730,24 @@ IODTPlatformExpert::processTopLevel( IORegistryEntry * rootEntry )
+ 		kids->release();
+ 	}
+ 
++	boot_progress_stage("dtpt: nvram");
+ 	publishNVRAM();
++	boot_progress_stage("dtpt: nvram done");
+ 	assert(gIOOptionsEntry != NULL); // subclasses that do their own NVRAM initialization shouldn't be calling this
+ 	dtNVRAM = gIOOptionsEntry;
+ 
++	boot_progress_stage("dtpt: cpus");
+ 	// Publish the cpus.
+ 	cpus = rootEntry->childFromPath( "cpus", gIODTPlane);
+ 	if (cpus) {
+ 		createNubs( this, IODTFindMatchingEntries( cpus, kIODTExclusive, NULL));
+ 		cpus->release();
+ 	}
++	boot_progress_stage("dtpt: cpus released");
+ 
+ 	// publish top level, minus excludeList
+ 	createNubs( this, IODTFindMatchingEntries( rootEntry, kIODTExclusive, excludeList()));
++	boot_progress_stage("dtpt: done");
+ }
+ 
+ IOReturn
